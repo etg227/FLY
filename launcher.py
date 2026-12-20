@@ -5,10 +5,11 @@ core/ and runtime/ are user/runtime state and are never replaced by an app
 update.
 """
 from __future__ import annotations
-import ctypes, hashlib, io, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, urllib.request, webbrowser, zipfile
+import ctypes, hashlib, io, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import ttk
+
 
 OWNER = "etg227"
 REPO = "FLY"
@@ -43,32 +44,12 @@ OBSOLETE = [
     "optional/wnacg.json","optional/gdmusic.json","optional/annas.json",
 ]
 
-class _LauncherMutex:
-    def __init__(self, name=r"Local\FLY-etg227-launcher"):
-        self.name=name; self.handle=None; self.owned=False
-    def acquire(self):
-        if os.name!="nt":
-            self.owned=True; return True
-        k=ctypes.windll.kernel32
-        k.CreateMutexW.restype=ctypes.c_void_p
-        h=k.CreateMutexW(None,True,self.name)
-        err=int(k.GetLastError())
-        if not h:
-            # API failure is not the same thing as "another launcher exists".
-            # In particular an invalid named-object path used to land here and
-            # was misleadingly reported as an already-running instance.
-            raise OSError(err, ctypes.FormatError(err) or "CreateMutexW failed")
-        if err==183:
-            k.CloseHandle(h); return False
-        self.handle=h; self.owned=True; return True
-    def close(self):
-        if self.handle and os.name=="nt":
-            try:
-                if self.owned:ctypes.windll.kernel32.ReleaseMutex(self.handle)
-            except Exception:pass
-            try:ctypes.windll.kernel32.CloseHandle(self.handle)
-            except Exception:pass
-        self.handle=None; self.owned=False
+def _LauncherMutex(name=r"Local\FLY-etg227-launcher"):
+    # --run-main must load backend from the updated app directory, not cache
+    # the launcher's PyInstaller copy of the package before sys.path is set.
+    from backend.instance_lock import SingleInstance
+    return SingleInstance(name, wait_existing=False)
+
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):
@@ -193,14 +174,17 @@ def _safe_member(name):
     p = PurePosixPath(raw)
     if any(part in ("", ".", "..") for part in p.parts):
         return None
-    if p.parts and p.parts[0] in PROTECTED:
+    if not p.parts or p.parts[0].casefold() in PROTECTED:
+        return None
+    if any(":" in part or part.endswith((" ", ".")) for part in p.parts):
         return None
     return p
 
-def _extract_verified(data: bytes, expected_sha: str, stage: Path):
+def _extract_verified(data: bytes, expected_sha: str, stage: Path, asset=UPDATE_ASSET):
     actual = hashlib.sha256(data).hexdigest()
     if actual.lower() != expected_sha.lower():
         raise RuntimeError(f"更新包校验不一致，拒绝更新（{actual[:12]} != {expected_sha[:12]}）。")
+    _verify_provenance(asset, data)
     stage.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         for info in zf.infolist():
@@ -232,6 +216,14 @@ def _read_manifest(top: Path):
         raise RuntimeError(f"更新清单损坏：{e}") from e
     if not isinstance(data, dict) or data.get("schema") != 1:
         raise RuntimeError("更新清单 schema 无效，已拒绝更新。")
+    _validate_managed_paths(data)
+    # Updates replace the full trusted set, including obsolete files.
+    return {"managed_dirs": list(MANAGED_DIRS), "managed_root": list(MANAGED_ROOT)}
+
+
+def _validate_managed_paths(data):
+    if not isinstance(data, dict):
+        raise RuntimeError("更新清单格式无效。")
     dirs_value = data.get("managed_dirs", [])
     roots_value = data.get("managed_root", [])
     if not isinstance(dirs_value, list) or not isinstance(roots_value, list):
@@ -244,11 +236,6 @@ def _read_manifest(top: Path):
     unknown_roots = requested_roots - set(MANAGED_ROOT)
     if unknown_dirs or unknown_roots:
         raise RuntimeError("更新清单包含未授权路径，已拒绝更新。")
-    # The trusted managed set is fixed by the launcher, not by the incoming
-    # package. If a future release removes a managed root file/directory, the
-    # old copy must disappear instead of surviving forever.
-    return {"managed_dirs": list(MANAGED_DIRS),
-            "managed_root": list(MANAGED_ROOT)}
 
 def _copy_path(src: Path, dst: Path):
     if src.is_dir():
@@ -321,7 +308,12 @@ def recover_interrupted_update(root: Path, ui=None):
         data = json.loads(journal.read_text(encoding="utf-8-sig"))
         manifest = data.get("manifest") or {"managed_dirs":list(MANAGED_DIRS),"managed_root":list(MANAGED_ROOT)}
         backup = txn / "backup"
-        if data.get("state") == "committing" and backup.exists():
+        if data.get("state") not in ("committing", "complete"):
+            raise RuntimeError("更新事务状态无法识别。")
+        if data["state"] == "committing":
+            _validate_managed_paths(manifest)
+            if not backup.is_dir():
+                raise RuntimeError("更新备份缺失。")
             if ui: ui.log("检测到上次更新中断，正在回滚到更新前版本...")
             _restore_snapshot(root, backup, manifest)
         shutil.rmtree(txn, ignore_errors=True)
@@ -342,8 +334,7 @@ def _transactional_install(top: Path, root: Path, ui):
     txn.mkdir(parents=True, exist_ok=True)
     _snapshot(root, backup, manifest)
     journal = txn / "journal.json"
-    journal.write_text(json.dumps({"state":"committing","manifest":manifest},
-                                  ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_bytes(journal, json.dumps({"state": "committing", "manifest": manifest}).encode())
     try:
         # Replace managed directories wholesale so upstream-deleted modules
         # cannot survive indefinitely on user machines.
@@ -359,8 +350,7 @@ def _transactional_install(top: Path, root: Path, ui):
                 _remove_path(dst)
         # VERSION is the commit marker and is written last.
         _atomic_file_copy(top/"VERSION", root/"VERSION")
-        journal.write_text(json.dumps({"state":"complete","manifest":manifest}),
-                           encoding="utf-8")
+        _atomic_bytes(journal, json.dumps({"state": "complete", "manifest": manifest}).encode())
         shutil.rmtree(txn, ignore_errors=True)
     except BaseException as update_error:
         try:
@@ -388,17 +378,64 @@ def _transactional_install(top: Path, root: Path, ui):
             pass
     ui.log("更新事务提交完成；旧模块已按清单清理。")
 
-def apply_release_update(root: Path, assets, ui):
-    zip_url = assets.get(UPDATE_ASSET)
-    sum_url = assets.get(CHECKSUM_ASSET)
+def _verify_provenance(asset: str, data: bytes):
+    """Optional strict mode. Only run the user's explicitly configured gh."""
+    gh = os.environ.get("FLY_ATTEST_GH")
+    if not gh:
+        return
+    if not Path(gh).is_absolute() or not Path(gh).is_file():
+        raise RuntimeError("FLY_ATTEST_GH 必须指向 GitHub CLI 的完整路径。")
+    with tempfile.TemporaryDirectory(prefix="fly-attest-") as td:
+        archive = Path(td) / asset
+        archive.write_bytes(data)
+        repo = f"{OWNER}/{REPO}"
+        result = subprocess.run(
+            [gh, "attestation", "verify", str(archive), "--repo", repo,
+             "--signer-workflow", f"{repo}/.github/workflows/release.yml",
+             "--source-ref", "refs/heads/main"],
+            cwd=td, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=60,
+            env={**_frozen_child_env(), "GH_PROMPT_DISABLED": "1"},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode:
+            raise RuntimeError("GitHub 构建签名验证失败，请检查 gh 授权和发布来源。")
+
+
+def _update_asset(root: Path, assets):
+    embedded = _embedded_bootstrap_dir()
+    if embedded is None or (root / "launcher.exe.new").exists():
+        return UPDATE_ASSET
+    try:
+        meta = json.loads((embedded / "update-manifest.json").read_text(encoding="utf-8-sig"))
+        runtime = meta.get("runtime_id", "")
+    except (OSError, ValueError, AttributeError):
+        return UPDATE_ASSET
+    if isinstance(runtime, str) and re.fullmatch("[0-9a-f]{24}", runtime):
+        name = f"FLY-app-{runtime}.zip"
+        if assets.get(name) and assets.get(name + ".sha256"):
+            return name
+    return UPDATE_ASSET
+
+
+def apply_release_update(root: Path, assets, ui, version=None):
+    name = _update_asset(root, assets)
+    zip_url, sum_url = assets.get(name), assets.get(name + ".sha256")
     if not zip_url or not sum_url:
-        raise RuntimeError(f"最新 Release 缺少 {UPDATE_ASSET} + {CHECKSUM_ASSET}。")
-    ui.log("正在从 GitHub Release 下载更新包...")
-    expected = _parse_sha256(fetch(sum_url, ui), UPDATE_ASSET)
+        raise RuntimeError(f"最新 Release 缺少 {name} 或对应的 SHA-256。")
+    ui.log(f"正在从 GitHub Release 下载 {name}...")
+    expected = _parse_sha256(fetch(sum_url, ui), name)
     data = fetch(zip_url, ui)
-    with tempfile.TemporaryDirectory(dir=str(root/"runtime"), prefix="fly-stage-") as td:
-        top = _extract_verified(data, expected, Path(td))
+    with tempfile.TemporaryDirectory(dir=str(root / "runtime"), prefix="fly-stage-") as td:
+        top = _extract_verified(data, expected, Path(td), name)
+        if version is not None and local_version(top) != version:
+            raise RuntimeError("更新包 VERSION 与 Release 标签不一致。")
+        if name != UPDATE_ASSET:
+            meta = json.loads((top / "update-manifest.json").read_text(encoding="utf-8-sig"))
+            if name != f"FLY-app-{meta.get('runtime_id')}.zip" or (top / "launcher.exe.new").exists():
+                raise RuntimeError("轻量更新包与当前启动器不兼容。")
         _transactional_install(top, root, ui)
+
 
 def find_python():
     py=shutil.which("py")
@@ -451,7 +488,7 @@ def _atomic_bytes(target: Path, data: bytes):
     try:
         with os.fdopen(fd,"wb") as f:
             f.write(data); f.flush(); os.fsync(f.fileno())
-        os.replace(tmp,target)
+        _replace_retry(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -509,7 +546,9 @@ def ensure_core(root: Path, ui):
 
 def run_flow(root: Path, ui):
     (root/"runtime").mkdir(parents=True, exist_ok=True)
-    recover_interrupted_update(root, ui)
+    recovered = recover_interrupted_update(root, ui)
+    if not recovered and (root / "runtime" / TXN_NAME / "journal.json").exists():
+        raise RuntimeError("上次更新尚未恢复，已保留备份。请关闭占用程序文件的进程后重试。")
 
     # Seed before touching the network.  On a true first run the frozen
     # launcher already contains the same-version app + pinned core, so there is
@@ -522,12 +561,14 @@ def run_flow(root: Path, ui):
         try:
             remote,assets=latest_release(ui)
             if remote and _version_tuple(remote) > _version_tuple(cur):
-                ui.status(f"发现已验证的新版本 {remote}，正在更新...")
-                apply_release_update(root,assets,ui)
+                ui.status(f"发现新版本 {remote}，正在更新...")
+                apply_release_update(root, assets, ui, remote)
                 ui.log(f"已更新：{cur} → {remote}")
             elif remote:
                 ui.log(f"已是最新版本（{cur}）。")
         except Exception as e:
+            if (root / "runtime" / TXN_NAME / "journal.json").exists():
+                raise RuntimeError("更新未能完成回滚，已保留备份，请重新启动 FLY。") from e
             ui.log(f"更新已安全跳过：{e}")
     else:
         ui.log("首次/修复启动使用 launcher.exe 内置版本；本次不依赖 GitHub，更新检查将在下次启动进行。")

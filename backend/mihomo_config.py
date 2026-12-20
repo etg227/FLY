@@ -1,7 +1,7 @@
 from pathlib import Path
 import hashlib, re
 from .config import (Paths, _clean_rule_values, copy_local_provider, load_app_settings,
-                     load_node_source, load_profile_rules, profile_has_effect)
+                     load_node_source, load_profile_rules, needs_tun, profile_has_effect)
 from .subscription import provider_cache_name, select_usable_subscriptions
 
 def q(v): return "'" + str(v).replace("'", "''") + "'"
@@ -50,7 +50,7 @@ def _safe_processes(values, log):
         log(f"[RULE] 进程名 {value!r} 含不安全字符，已忽略。")
     return ok
 
-def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False):
+def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False, cancel_event=None):
     """Build one Mihomo instance for any number of routing profiles.
 
     Safety invariants:
@@ -94,8 +94,7 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False)
 
     # full_browser must be process-aware; system-proxy IN-PORT cannot identify
     # which application sent the request and previously proxied unrelated apps.
-    tun_mode = full_browser or bool(processes) or any(
-        str(p.get("launch_mode","browser")).lower()=="tun" for p in profiles)
+    tun_mode = bool(processes) or any(needs_tun(p) for p in profiles)
 
     lines = [
         f"mixed-port: {mixed}",
@@ -173,7 +172,8 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False)
     if mode == "subscription":
         provider_dir = home / "provider"
         provider_dir.mkdir(parents=True, exist_ok=True)
-        usable = select_usable_subscriptions(source.get("subscription_urls", []), provider_dir, log)
+        usable = select_usable_subscriptions(source.get("subscription_urls", []), provider_dir, log,
+                                             cancel_event=cancel_event)
         if not usable:
             raise RuntimeError("所有订阅都无法访问且没有本地缓存，请检查网络或订阅链接。")
         for i, u in enumerate(usable, 1):

@@ -430,6 +430,11 @@ def validate_profile(rule):
         problems.append(f"id={pid!r}")
     return problems
 
+def needs_tun(profile):
+    return bool(profile.get("full_browser") or profile.get("processes") or
+                str(profile.get("launch_mode", "browser")).lower() == "tun")
+
+
 def profile_has_effect(profile):
     p = _normalize_profile(profile, str(profile.get("source","custom")) if isinstance(profile,dict) else "custom")
     return bool(p.get("full_browser") or any(p.get(k) for k in RULE_FIELDS))

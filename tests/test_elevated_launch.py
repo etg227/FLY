@@ -3,7 +3,7 @@ import subprocess, tempfile, unittest
 from pathlib import Path
 
 from backend.elevated_launch import (ERROR_CANCELLED, STILL_ACTIVE, WAIT_OBJECT_0,
-                                     WAIT_TIMEOUT, ElevatedProcess, ElevationCancelled,
+                                     WAIT_TIMEOUT, ElevationCancelled,
                                      ElevationError, launch_elevated, lock_launch_inputs)
 
 

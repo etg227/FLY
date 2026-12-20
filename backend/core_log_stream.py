@@ -9,13 +9,14 @@ mihomo 的 /logs 是分块 HTTP 流，每行一个 {"type","payload"} JSON
 level=warning 与 dial 失败日志的级别一致。
 """
 from __future__ import annotations
-import json, threading, time, urllib.parse, urllib.request
+import json, threading, urllib.parse
+
+from .mihomo_api import MihomoApi
 
 class CoreLogStream:
     def __init__(self, port, secret, on_line, log, stop_event, alive,
                  level="warning", read_timeout=15.0, reconnect_delay=0.5):
-        self.port = int(port)
-        self.secret = str(secret or "")
+        self.api = MihomoApi(port, secret)
         self.on_line = on_line          # 喂给 DialFailureTracker 的原始 payload
         self.log = log                  # 用户可见日志
         self.stop = stop_event
@@ -25,16 +26,9 @@ class CoreLogStream:
         self.reconnect_delay = reconnect_delay
         self._warned = False
 
-    def _url(self):
-        qs = urllib.parse.urlencode({"level": self.level})
-        return f"http://127.0.0.1:{self.port}/logs?{qs}"
-
     def _open(self):
-        headers = {}
-        if self.secret:
-            headers["Authorization"] = f"Bearer {self.secret}"
-        req = urllib.request.Request(self._url(), headers=headers)
-        return urllib.request.urlopen(req, timeout=self.read_timeout)
+        qs = urllib.parse.urlencode({"level": self.level})
+        return self.api.open_response("GET", f"/logs?{qs}", timeout=self.read_timeout)
 
     def _emit(self, raw):
         raw = raw.strip()
@@ -72,7 +66,7 @@ class CoreLogStream:
                 with resp:
                     while not self.stop.is_set() and self.alive():
                         line = resp.readline(1024 * 1024)  # 单行封顶 1MB，防异常内核撑爆内存
-                        if not line:
+                        if not line or self.stop.is_set():
                             break          # 服务端关闭，重连
                         self._emit(line.decode("utf-8", errors="replace"))
             except Exception:

@@ -64,8 +64,25 @@ def _real_backend():
             ("hProcess", wintypes.HANDLE),
         ]
 
-    shell32 = ctypes.windll.shell32
-    kernel32 = ctypes.windll.kernel32
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.ShellExecuteExW.argtypes = (ctypes.POINTER(SHELLEXECUTEINFOW),)
+    shell32.ShellExecuteExW.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.GetProcessId.argtypes = (wintypes.HANDLE,)
+    kernel32.GetProcessId.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CreateFileW.argtypes = (
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    )
+    kernel32.CreateFileW.restype = wintypes.HANDLE
 
     class Win:
         def shell_execute_elevated(self, exe, params, cwd):
@@ -78,12 +95,16 @@ def _real_backend():
             info.lpParameters = params
             info.lpDirectory = str(cwd) if cwd else None
             info.nShow = SW_HIDE
+            ctypes.set_last_error(0)
             if not shell32.ShellExecuteExW(ctypes.byref(info)):
-                return None, ctypes.get_last_error() or kernel32.GetLastError()
+                return None, ctypes.get_last_error()
             return info.hProcess, 0
 
         def wait(self, handle, ms):
-            return kernel32.WaitForSingleObject(handle, ms)
+            result = kernel32.WaitForSingleObject(handle, ms)
+            if result == 0xFFFFFFFF:
+                raise ctypes.WinError(ctypes.get_last_error())
+            return result
 
         def exit_code(self, handle):
             code = ctypes.wintypes.DWORD()
@@ -103,22 +124,16 @@ def _real_backend():
             # Files: share READ only -> deny write/delete replacement.
             # Directories: share READ|WRITE but not DELETE -> normal child I/O
             # remains possible while rename/delete of the path component fails.
-            kernel32.CreateFileW.argtypes = [
-                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-                wintypes.HANDLE,
-            ]
-            kernel32.CreateFileW.restype = wintypes.HANDLE
             share = FILE_SHARE_READ | (FILE_SHARE_WRITE if directory else 0)
             flags = FILE_ATTRIBUTE_NORMAL | (FILE_FLAG_BACKUP_SEMANTICS if directory else 0)
+            ctypes.set_last_error(0)
             handle = kernel32.CreateFileW(
                 str(path), GENERIC_READ, share, None,
                 OPEN_EXISTING, flags, None,
             )
             invalid = ctypes.c_void_p(-1).value
-            value = ctypes.cast(handle, ctypes.c_void_p).value if handle else None
-            if not handle or value == invalid:
-                return None, ctypes.get_last_error() or kernel32.GetLastError()
+            if not handle or handle == invalid:
+                return None, ctypes.get_last_error()
             return handle, 0
 
     return Win()

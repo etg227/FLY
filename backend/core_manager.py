@@ -1,10 +1,12 @@
 from __future__ import annotations
-import ctypes, hashlib, json, os, socket, subprocess, threading, time, urllib.error, urllib.request
+import ctypes, hashlib, json, os, socket, subprocess, threading, time
+from ctypes import wintypes as w
+from .mihomo_api import MihomoApi
 from pathlib import Path
 from .config import Paths, load_app_settings
 from .core_installer import (
     VALID, MISSING, REPAIRABLE, INVALID, TRANSIENT,
-    CoreInspection, core_archive_path, inspect_core,
+    core_archive_path, inspect_core,
 )
 from .mihomo_config import build_runtime_config, redact_runtime_config
 from .core_log_stream import start_stream
@@ -40,43 +42,53 @@ class DialFailureTracker:
             self._fails.clear()
             self._last_trigger = 0.0
 
-def _create_kill_on_close_job():
-    if os.name != "nt":
-        return None
-    try:
-        class IO_COUNTERS(ctypes.Structure):
-            _fields_ = [(n, ctypes.c_uint64) for n in
-                        ("ReadOperationCount","WriteOperationCount","OtherOperationCount",
-                         "ReadTransferCount","WriteTransferCount","OtherTransferCount")]
-        class BASIC_LIMITS(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
-                        ("PerJobUserTimeLimit", ctypes.c_int64),
-                        ("LimitFlags", ctypes.c_uint32),
-                        ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t),
-                        ("ActiveProcessLimit", ctypes.c_uint32),
-                        ("Affinity", ctypes.c_size_t),
-                        ("PriorityClass", ctypes.c_uint32),
-                        ("SchedulingClass", ctypes.c_uint32)]
-        class EXTENDED_LIMITS(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", BASIC_LIMITS),
-                        ("IoInfo", IO_COUNTERS),
-                        ("ProcessMemoryLimit", ctypes.c_size_t),
-                        ("JobMemoryLimit", ctypes.c_size_t),
-                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
-        kernel32 = ctypes.windll.kernel32
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-        info = EXTENDED_LIMITS()
-        info.BasicLimitInformation.LimitFlags = 0x2000
-        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-            kernel32.CloseHandle(job)
-            return None
-        return job
-    except Exception:
-        return None
+def _job_api():
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateJobObjectW.argtypes = (w.LPVOID, w.LPCWSTR)
+    api.CreateJobObjectW.restype = w.HANDLE
+    api.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD)
+    api.SetInformationJobObject.restype = w.BOOL
+    api.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+    api.AssignProcessToJobObject.restype = w.BOOL
+    api.CloseHandle.argtypes = (w.HANDLE,)
+    api.CloseHandle.restype = w.BOOL
+    return api
+
+
+def _create_kill_on_close_job(api):
+    class IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in
+                    ("ReadOperationCount","WriteOperationCount","OtherOperationCount",
+                     "ReadTransferCount","WriteTransferCount","OtherTransferCount")]
+    class BASIC_LIMITS(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32)]
+    class EXTENDED_LIMITS(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BASIC_LIMITS),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    info = EXTENDED_LIMITS()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    job = api.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not api.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        err = ctypes.get_last_error()
+        api.CloseHandle(job)
+        raise ctypes.WinError(err)
+    return job
+
 
 def _port_is_free(port):
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -174,13 +186,23 @@ class CoreManager:
         if os.name != "nt":
             return
         try:
-            if self._job is None:
-                self._job = _create_kill_on_close_job()
-            if self._job:
-                if not ctypes.windll.kernel32.AssignProcessToJobObject(self._job, int(proc._handle)):
-                    raise ctypes.WinError()
+            api = _job_api()
+            job = _create_kill_on_close_job(api)
+            try:
+                if not api.AssignProcessToJobObject(job, int(proc._handle)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            except Exception:
+                api.CloseHandle(job)
+                raise
+            self._job = (api, job)
         except Exception as e:
             self.log(f"[CORE] Job 绑定失败（强杀 FLY 后可能留下内核进程）：{e}")
+
+    def _close_job(self):
+        if self._job is not None:
+            api, job = self._job
+            self._job = None
+            api.CloseHandle(job)
 
     def cleanup_orphans(self):
         if os.name != "nt" or not self.is_installed():
@@ -247,23 +269,31 @@ class CoreManager:
             self._notify_exit(proc)
 
     def _notify_exit(self, proc):
-        stop = self._stream_stop
-        if stop is not None:
-            stop.set()
         if self._stopping or proc is not self.process:
             return
-        try: code = proc.wait(timeout=2)
-        except Exception: code = proc.poll()
-        self.process = None
+        try:
+            code = proc.wait(timeout=2)
+        except Exception:
+            code = proc.poll()
+        with self._cleanup_lock:
+            if self._stopping or proc is not self.process:
+                return
+            if self._stream_stop is not None:
+                self._stream_stop.set()
+                self._stream_stop = None
+            self.process = None
+            self._close_job()
+            starting = self._starting
+            on_exit = self.on_exit
         if hasattr(proc, "close"):
             try: proc.close()
             except Exception: pass
-        if self._starting:
+        if starting:
             self.log(f"[CORE] 内核在启动阶段退出（exit code: {code}）。")
             return
         self.log(f"[CORE] 内核意外退出（exit code: {code}）——加速已中断。")
-        if self.on_exit:
-            try: self.on_exit(code)
+        if on_exit:
+            try: on_exit(code)
             except Exception as e: self.log(f"[CORE] exit handler failed: {e}")
 
     def validate(self, home, cfg, force_verify=False):
@@ -297,12 +327,8 @@ class CoreManager:
                 "。请关闭另一份 FLY/Clash/Mihomo，或修改端口后重试。")
 
     def _controller_ready(self, port, secret):
-        url = f"http://127.0.0.1:{int(port)}/version"
-        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
-        req = urllib.request.Request(url, headers=headers)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(req, timeout=0.5) as resp:
+            with MihomoApi(port, secret).open_response("GET", "/version", timeout=0.5) as resp:
                 if resp.status != 200:
                     return False
                 data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
@@ -318,7 +344,7 @@ class CoreManager:
                 h.update(chunk)
         return h.hexdigest()
 
-    def start(self, game_ids, elevate=False):
+    def start(self, game_ids, elevate=False, cancel_event=None):
         """Start Mihomo; elevated TUN launches only the verified core binary.
 
         Elevated startup holds Windows read locks on the executable, generated
@@ -326,19 +352,26 @@ class CoreManager:
         controller authentication. A same-user process can therefore only make
         startup fail; it cannot swap the verified inputs before runas.
         """
+        def check_cancelled():
+            if cancel_event is not None and cancel_event.is_set():
+                raise CoreError("启动已取消。")
+
         self.stop()
+        check_cancelled()
         self.log("[CORE] 检查残留进程...")
         self.cleanup_orphans()
+        check_cancelled()
         settings = load_app_settings(self.paths)
         self._preflight_ports(settings)
 
         self.log("[CORE] 生成运行配置...")
         home, cfg, sensitive_urls, expected_cfg_hash = build_runtime_config(
-            self.paths, game_ids, log=self.log, with_digest=True)
+            self.paths, game_ids, log=self.log, with_digest=True, cancel_event=cancel_event)
 
         launch_guard = None
         ready = False
         try:
+            check_cancelled()
             if elevate:
                 try:
                     launch_guard = lock_launch_inputs([self.paths.core_exe, cfg])
@@ -362,6 +395,7 @@ class CoreManager:
             self.validate(home, cfg, force_verify=elevate)
 
             with self._cleanup_lock:
+                check_cancelled()
                 self._preflight_ports(settings)
                 self._stopping = False
                 self._starting = True
@@ -402,14 +436,15 @@ class CoreManager:
                 self._stream_stop, _ = start_stream(
                     port, secret,
                     on_line=self._on_line_safe, log=self.log,
-                    alive=lambda p=proc: p.poll() is None and not self._stopping)
+                    alive=lambda p=proc: p is self.process and not self._stopping and p.poll() is None)
                 self.reader_thread = threading.Thread(
                     target=self._watch_exit, args=(proc,), daemon=True,
                     name="core-elevated-wait")
                 self.reader_thread.start()
 
-            deadline = time.time() + 12
-            while time.time() < deadline:
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                check_cancelled()
                 if proc.poll() is not None or self.process is not proc:
                     code = proc.poll()
                     self._starting = False
@@ -419,7 +454,10 @@ class CoreManager:
                     self._starting = False
                     ready = True
                     break
-                time.sleep(0.2)
+                if cancel_event is None:
+                    time.sleep(0.2)
+                else:
+                    cancel_event.wait(0.2)
 
             if not ready:
                 self._starting = False
@@ -437,36 +475,53 @@ class CoreManager:
             if launch_guard is not None:
                 launch_guard.close()
 
-        # Mihomo has authenticated and parsed the exact locked config. It is
-        # now safe to release the lock and scrub secrets from the diagnostic
-        # copy on disk; changing that copy no longer changes the live config.
-        redact_runtime_config(cfg, sensitive_urls)
+            # Scrub the diagnostic copy on cancellation and UAC failure too.
+            # Never rewrite an unexpected file that replaced the generated one.
+            try:
+                if self._sha256_path(cfg) == expected_cfg_hash:
+                    redact_runtime_config(cfg, sensitive_urls)
+            except OSError:
+                self.log("[CORE] 无法清理运行配置中的敏感信息。")
         self.log("[CORE] Mihomo API 身份验证通过，内核就绪。")
 
-    def stop(self):
-        self._stopping = True
-        self._starting = False
-        stop = self._stream_stop
-        if stop is not None:
-            stop.set()
-            self._stream_stop = None
+    @staticmethod
+    def _terminate_and_wait(proc):
+        try:
+            proc.terminate()
+            return proc.wait(timeout=4)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
-        proc, self.process = self.process, None
-        reader, self.reader_thread = self.reader_thread, None
+        # Closing the Windows job may have started an asynchronous exit.
+        # Even if Windows denies kill(), wait on the original process handle.
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return proc.wait(timeout=2)
+
+    def stop(self):
+        with self._cleanup_lock:
+            self._stopping = True
+            self._starting = False
+            if self._stream_stop is not None:
+                self._stream_stop.set()
+                self._stream_stop = None
+            proc, self.process = self.process, None
+            reader, self.reader_thread = self.reader_thread, None
+            # Close the per-run job before joining a reader. A successful
+            # assignment also covers a denied TerminateProcess on UAC handles.
+            self._close_job()
         if not proc:
             return
 
-        if proc.poll() is None:
-            self.log("[CORE] Stopping Mihomo...")
-            try:
-                proc.terminate()
-                proc.wait(timeout=4)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                except Exception:
-                    self.log("[CORE] 无法结束提权内核进程，请在任务管理器中手动结束 mihomo.exe。")
+        try:
+            exited = proc.poll() is not None
+            if not exited:
+                self.log("[CORE] Stopping Mihomo...")
+                exited = self._terminate_and_wait(proc) is not None
+        except (OSError, subprocess.TimeoutExpired):
+            exited = False
 
         # A normal Popen reader should observe EOF after process exit. Give it
         # a short chance to drain remaining logs, then close stdout explicitly
@@ -474,13 +529,24 @@ class CoreManager:
         if reader is not None and reader is not threading.current_thread():
             try: reader.join(timeout=1.0)
             except Exception: pass
-        self._close_stdout(proc)
+        if exited or reader is None:
+            self._close_stdout(proc)
         if reader is not None and reader is not threading.current_thread() and reader.is_alive():
             try: reader.join(timeout=0.5)
             except Exception: pass
 
+        if not exited:
+            # The process may have exited while the reader was draining.
+            try:
+                exited = proc.poll() is not None
+            except OSError:
+                pass
+        if not exited:
+            # Keep the process handle for a retry. Never close a handle while
+            # another thread is still waiting for the elevated process.
+            self.process, self.reader_thread = proc, reader
+            raise CoreError("无法结束内核，请在任务管理器中检查 mihomo.exe。")
         if hasattr(proc, "close"):
-            try: proc.close()
-            except Exception: pass
+            proc.close()
         self.log("[CORE] Stopped.")
 

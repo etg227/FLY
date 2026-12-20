@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "**/*.py"
+      - "scripts/*.ps1"
       - "tests/**"
       - "rules/**"
       - ".github/workflows/test.yml"
@@ -11,11 +12,13 @@ on:
   pull_request:
     paths:
       - "**/*.py"
+      - "scripts/*.ps1"
       - "tests/**"
       - "rules/**"
       - ".github/workflows/test.yml"
       - ".github/workflows/release.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -33,7 +36,7 @@ jobs:
       - name: Compile Python sources
         shell: pwsh
         run: |
-          python -m compileall -q main.py launcher.py backend tests
+          python -m compileall -q main.py launcher.py backend scripts tests
 
       - name: Run regression tests
         shell: pwsh
@@ -45,6 +48,8 @@ jobs:
         run: |
           $patterns = @(
             "test_robustness_fuzz.py",
+            "test_routing_session.py",
+            "test_runtime_guards.py",
             "test_core_integrity.py",
             "test_core_elevated_flow.py",
             "test_core_lifecycle.py",

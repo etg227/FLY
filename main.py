@@ -1,23 +1,24 @@
 from __future__ import annotations
-import argparse, json, os, queue, re, threading, time
+import argparse, os, queue, re, sys, threading, time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, messagebox
 
 from backend.config import (
-    Paths, ensure_private_files, list_routing_profiles, profile_from_url,
-    load_app_settings, load_node_source, load_custom_profiles, save_custom_profiles,
-    node_source_is_configured, save_json, app_version, validate_profile,
+    Paths, ensure_private_files, list_routing_profiles, needs_tun,
+    load_app_settings, load_node_source,
+    node_source_is_configured, app_version,
     drain_config_warnings, profile_has_effect, update_app_settings
 )
 from backend.core_installer import (
     VALID, MISSING, REPAIRABLE, INVALID, TRANSIENT,
     install_core as download_core,
 )
-from backend.core_manager import CoreManager, DialFailureTracker
-from backend.launcher import log_hints
+from backend.core_manager import CoreManager
+from backend.dialogs import SettingsWindow, CustomSitesWindow
+from backend.routing_session import RoutingSession
 from backend.instance_lock import SingleInstance
-from backend.mihomo_api import MihomoApi, JapanNodeSelector
+from backend.mihomo_api import MihomoApi
 from backend.privacy import redact_log_line
 from backend.subscription import check_subscription, fmt_bytes, fmt_speed, quota_from_userinfo
 from backend.usage_stats import ConnectionMeter, UsageStore
@@ -29,19 +30,11 @@ from backend.windows_admin import is_admin
 from backend.ui_theme import (
     C, FONTS, ICONS, Card, Hero, MiniBars, NavItem, ProfileTile, QuotaBars, RoundButton, SpeedChart,
     StatTile, StatusPill, SwitchRow, ToastHost, apply_theme, autohide, autowrap, rounded_rect, slide_in,
-    style_toplevel, toast,
+    toast,
 )
 
 APP_DIR = Path(__file__).resolve().parent
 PATHS = Paths(APP_DIR)
-
-class _Cancelled(Exception):
-    """启动流程被“停止”或关窗打断。"""
-
-def _needs_tun(profile):
-    return (bool(profile.get("full_browser")) or
-            str(profile.get("launch_mode","browser")).lower() == "tun" or
-            bool(profile.get("processes")))
 
 class FlyApp:
     def __init__(self, root, initial_games=None, autostart=False):
@@ -70,31 +63,17 @@ class FlyApp:
         except OSError:
             pass
         schedule_launcher_replace(PATHS.app, self.log)
-        self.core = CoreManager(PATHS, self.log, on_exit=self._on_core_exit,
-                                on_line=self._on_core_line)
+        self.core = CoreManager(PATHS, self.log)
         self.sysproxy = SystemProxy(PATHS.runtime / "sysproxy_backup.json", self.log)
-        self.selector = None
-        self.sysproxy_active = False
-        self._watch_stop = None
-        self._traffic_stop = None
+        self._callbacks = queue.SimpleQueue()
+        self._session = None
+        self._restart = False
+        self._closing = False
+        self._destroyed = False
         self._core_installing = False
         self._core_verifying = False
         self._core_verify_retry_after = 0.0
         self._autostart_deadline = time.time() + 30 if autostart else 0.0
-        # 启动是个几十秒的后台流程，中途可能被“停止”或关窗打断。
-        # 没有取消机制的话，worker 会在窗口销毁之后才去开系统代理，
-        # 于是代理永久指向一个死端口——浏览器断网到下次启动 FLY。
-        self._start_token = 0
-        self._start_thread = None
-        self._start_cancel = threading.Event()
-        self._closing = False
-        self._proxy_lock = threading.Lock()
-        self._selection_lock = threading.Lock()
-        # 节点被墙时内核每隔几秒就报一次出站失败，而看门狗要 60 秒 x 3 轮
-        # 才会换节点——中间这三分钟界面显示“加速中”，其实什么都打不开。
-        # 用内核自己的失败日志把看门狗立刻叫醒。
-        self._probe_now = threading.Event()
-        self._dial_tracker = DialFailureTracker("FLY-JP")
         self._sub_fetching = False
         self._sub_last = 0.0
 
@@ -126,6 +105,7 @@ class FlyApp:
         self.show_page(app.get("last_page", "home"), animate=False)
         self.refresh_status()
         self.root.after(100, self.flush_logs)
+        self.root.after(25, self._dispatch)
         self._setup_tray()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close_request)
 
@@ -518,6 +498,8 @@ class FlyApp:
             pass
 
     def on_close_request(self):
+        if self._closing:
+            return
         if self._tray_ok() and load_app_settings(PATHS).get("close_to_tray", True):
             self.hide_to_tray()
         else:
@@ -572,7 +554,7 @@ class FlyApp:
             var.trace_add("write", self._update_launch_hint)
             var.trace_add("write", lambda *_: self._schedule_ui_save())
             self.profile_vars[pid] = var
-            mode = "TUN" if _needs_tun(profile) else "域名"
+            mode = "TUN" if needs_tun(profile) else "域名"
             if profile.get("full_browser"):
                 mode = "整浏览器"
             tags = [mode] + (["自定义"] if profile.get("source")=="custom" else [])
@@ -614,6 +596,8 @@ class FlyApp:
         if self._log_file:
             try:
                 with self._log_lock:
+                    if not self._log_file:
+                        return
                     self._rotate_log_locked()
                     safe = redact_log_line(time.strftime("%m-%d ")+line)
                     self._log_file.write(safe+"\n")
@@ -626,7 +610,7 @@ class FlyApp:
     def flush_logs(self):
         pending = []
         try:
-            while True:
+            for _ in range(250):
                 pending.append(self.logs.get_nowait())
         except queue.Empty:
             pass
@@ -720,15 +704,14 @@ class FlyApp:
         threading.Thread(target=work,daemon=True).start()
 
     def _start_traffic_monitor(self):
-        if self._traffic_stop: self._traffic_stop.set()
-        self._traffic_stop=threading.Event()
+        stop = self._session.cancel
         self._session_usage=[0, 0]
         self._render_usage()
         s=load_app_settings(PATHS)
         api=MihomoApi(int(s.get("controller_port",19090)), s.get("api_secret",""))
-        threading.Thread(target=self._traffic_loop,args=(self._traffic_stop,api),daemon=True).start()
+        threading.Thread(target=self._traffic_loop,args=(stop, api, self._session_usage),daemon=True).start()
 
-    def _traffic_loop(self,stop,api):
+    def _traffic_loop(self, stop, api, totals):
         last=None
         meter=ConnectionMeter("FLY-JP")
         last_save=time.time()
@@ -744,47 +727,18 @@ class FlyApp:
                 if last:
                     dt=max(0.5, now-last[0])
                     speed=(max(0,down-last[2])/dt, max(0,up-last[1])/dt)
-                    self._ui(lambda sp=speed:self.speed_chart.push(*sp))
+                    self._ui(lambda sp=speed: None if stop.is_set() else self.speed_chart.push(*sp))
                 last=(now,up,down)
                 proxied,direct=meter.feed(data)
                 if stop.is_set(): break
                 self.usage.add(proxied,direct)
-                self._session_usage[0]+=proxied; self._session_usage[1]+=direct
+                totals[0] += proxied
+                totals[1] += direct
                 self._ui(self._render_usage)
                 if now-last_save>=30:
                     self.usage.save(); last_save=now
         finally:
             self.usage.save()
-
-    def latency_targets(self, selected):
-        """返回 (必须通过的测速地址, 仅用于排序的测速地址)。
-
-        内置配置的测速地址经过挑选，必须通过；用户自己添加的网站首页不一定
-        响应测速请求，只用来优先挑能打开它的节点，不能因此拒绝启动加速。
-        """
-        required, optional = [], []
-        for pid in selected:
-            p=self.profile_by_id.get(pid, {})
-            target = optional if p.get("source")=="custom" else required
-            target.extend(p.get("latency_test_urls",[]))
-        required = list(dict.fromkeys(u for u in required if u))
-        optional = [u for u in dict.fromkeys(u for u in optional if u) if u not in required]
-        return required, optional
-
-    def make_selector(self, selected=None):
-        s=load_app_settings(PATHS)
-        required, optional = self.latency_targets(selected or self.selected_profiles())
-        return JapanNodeSelector(
-            MihomoApi(int(s["controller_port"]), s["api_secret"]),
-            self.log,
-            keywords=s["jp_keywords"],
-            required_urls=required,
-            optional_urls=optional,
-            timeout_ms=int(s["latency_timeout_ms"]),
-            light_url=s["latency_test_url"],
-            cancel_event=self._start_cancel,
-            total_timeout_s=35
-        )
 
     def _verify_core_worker(self):
         try:
@@ -832,7 +786,7 @@ class FlyApp:
         threading.Thread(target=work,daemon=True).start()
 
     def _autostart_when_core_ready(self):
-        if self._closing:
+        if self._closing or not self._autostart_deadline:
             return
         if self.core.verified_state() is True:
             self.start_accel()
@@ -847,10 +801,10 @@ class FlyApp:
         self.root.after(500, self._autostart_when_core_ready)
 
     def open_settings(self):
-        SettingsWindow(self.root,self.profiles,self.refresh_status)
+        SettingsWindow(self.root, PATHS, self.profiles, self.refresh_status)
 
     def open_custom_sites(self):
-        CustomSitesWindow(self.root, self._custom_saved)
+        CustomSitesWindow(self.root, PATHS, self._custom_saved)
 
     def _custom_saved(self, select_id=None):
         self.reload_profiles(first=False)
@@ -861,6 +815,10 @@ class FlyApp:
             self.log("[CUSTOM] 本地自定义配置已重新加载。")
 
     def start_accel(self):
+        if self._closing or (self._session and (
+                self._session.cancel.is_set() or self._session.selector is None)):
+            return
+        self._autostart_deadline = 0
         selected=self.selected_profiles()
         effective=list(selected)
         if self.services_var.get():
@@ -880,452 +838,129 @@ class FlyApp:
         ok,_=node_source_is_configured(PATHS)
         if not ok:
             self.toast("请先在设置里配置你自己的节点/订阅。","warn"); return
-        # UAC 信任边界：FLY 本体永远不提权。TUN 配置需要管理员时，
-        # 只对哈希钉死、启动前刚校验过的 mihomo.exe 弹 UAC——
-        # 用户可写目录里被篡改的 .py 拿不到管理员权限。
-        tun_names=[self.profile_by_id[p]["name"] for p in effective if _needs_tun(self.profile_by_id[p])]
-        elevate_core = bool(tun_names) and not is_admin()
-        if elevate_core:
-            self.log(f"[FLY] {'、'.join(tun_names)} 需要 TUN：稍后会弹出 UAC，"
-                     "授权对象是已验证的 mihomo.exe（FLY 本体保持普通权限）。")
-        # Reapplying settings must fully tear down the previous routing state
-        # before the new core starts; otherwise old system proxy can feed a
-        # not-yet-selected FLY-JP group.
-        if self.core.is_running() or self.sysproxy_active:
-            self._teardown()
-        self._start_cancel = threading.Event()
-        self.status_var.set("启动中..."); self.start_btn.configure(state="disabled")
-        self._start_token += 1
-        self._start_thread = threading.Thread(
-            target=self._start_worker,
-            args=(effective, selected, self._start_token, elevate_core), daemon=True)
-        self._start_thread.start()
-
-    def _check_cancelled(self, token):
-        if self._closing or token != self._start_token or self._start_cancel.is_set():
-            raise _Cancelled()
-
-    def _start_worker(self,effective,selected,token,elevate_core=False):
-        try:
-            names="、".join(self.profile_by_id[p]["name"] for p in selected) or "（无）"
-            self.log(f"[FLY] 已选配置：{names}")
-            if len(effective)>len(selected):
-                svc="、".join(self.profile_by_id[p]["name"] for p in effective if p not in selected)
-                self.log(f"[FLY] 默认加速的常用服务：{svc}")
-            self._check_cancelled(token)
-            self._ui(lambda:self.status_var.set("启动内核..."))
-            self.core.start(effective, elevate=elevate_core)
-            self._check_cancelled(token)
-            self._ui(lambda:self.status_var.set("检测日本节点..."))
-            self.selector=self.make_selector(selected)
-            s=load_app_settings(PATHS)
-            chosen,delay=self.selector.auto_select(
-                "FLY-JP",wait_s=20,
-                preferred=str(s.get("last_node","")).strip() or None,
-                sticky_max_delay_ms=int(s.get("sticky_max_delay_ms",1000))
-            )
-            self._check_cancelled(token)
-            # Only a verified healthy node is persisted.
-            self._remember_node(chosen)
-            self._ui(lambda n=chosen:self.node_var.set(n))
-            self._ui(lambda d=delay:self.delay_var.set(f"{d} ms" if d is not None else "unknown"))
-
-            uses_tun=any(_needs_tun(self.profile_by_id[p]) for p in effective)
-            has_domain_only=any(not _needs_tun(self.profile_by_id[p]) for p in effective)
-            if has_domain_only and not uses_tun:
-                port=int(s["mixed_port"])
-                with self._proxy_lock:
-                    self._check_cancelled(token)
-                    self.sysproxy.enable(port); self.sysproxy_active=True
-            self._check_cancelled(token)
-            log_hints(PATHS,selected,self.log,profiles=self.profile_by_id)
-            self._start_watchdog()
-            self._start_traffic_monitor()
-            self._refresh_subscription_info(force=True)
-            self._ui(lambda:self.status_var.set(f"加速中（{len(effective)} 项）"))
-        except _Cancelled:
-            self.log("[FLY] 启动已取消，正在收拾现场...")
-            self._teardown()
-            self._ui(lambda:self.status_var.set("已停止"))
-        except Exception as e:
-            self.log(f"[ERROR] {e}")
-            self._teardown()
-            self._ui(lambda:self.status_var.set("已停止"))
-            self._ui(lambda e=e:self.toast(str(e),"err","启动失败"))
-        finally:
-            self._ui(lambda:self.start_btn.configure(state="normal"))
-
-    def switch_node(self):
-        if not self.core.is_running():
-            self.toast("请先启动加速。"); return
-        if not self._selection_lock.acquire(blocking=False):
-            self.toast("正在进行节点检测/切换，请稍后再试。"); return
-        self.switch_btn.configure(state="disabled")
-        def work():
-            try:
-                sel=self.selector or self.make_selector()
-                n,d=sel.cycle_next("FLY-JP"); self.selector=sel
-                self._remember_node(n)
-                self._ui(lambda:self.node_var.set(n))
-                self._ui(lambda:self.delay_var.set(f"{d} ms" if d is not None else "unknown"))
-            except Exception as e:
-                self._ui(lambda e=e:self.toast(str(e),"err","换节点失败"))
-            finally:
-                self._selection_lock.release()
-                self._ui(lambda:self.switch_btn.configure(state="normal"))
-        threading.Thread(target=work,daemon=True).start()
-
-    def _remember_node(self,name):
-        try:
-            update_app_settings(PATHS, {"last_node": str(name)})
-        except Exception:
-            pass
-
-    def _on_core_line(self, line):
-        """内核日志钩子（跑在读日志线程上，只做最轻量的判断）。"""
-        if self._dial_tracker.feed(line):
-            self.log("[WATCH] 内核连续报告出站失败，当前节点可能已不可用，立即重新检测...")
-            self._probe_now.set()
-
-    def _start_watchdog(self):
-        if self._watch_stop:
-            self._watch_stop.set(); self._probe_now.set()
-        self._watch_stop=threading.Event()
-        self._probe_now.clear(); self._dial_tracker.reset()
-        threading.Thread(target=self._watchdog_loop,args=(self._watch_stop,),daemon=True).start()
-
-    def _watchdog_loop(self,stop):
-        fails=0
-        while not stop.is_set():
-            woken=self._probe_now.wait(60)
-            if stop.is_set(): return
-            self._probe_now.clear()
-            sel=self.selector
-            if not sel or not self.core.is_running(): continue
-            try:
-                current=sel.api.get_group("FLY-JP").get("now")
-                if not current: continue
-                if woken:
-                    # Real outbound dial failures outrank a provider healthcheck
-                    # that may be stale/false-positive. Exclude the bad node now.
-                    self.log("[WATCH] 真实出站连续失败，直接排除当前节点并切换...")
-                    with self._selection_lock:
-                        chosen,delay=sel.auto_select("FLY-JP",wait_s=10,exclude={current})
-                    fails=0
-                else:
-                    sel.measure_light(current)
-                    fails=0
-                    continue
-                self._remember_node(chosen)
-                self._ui(lambda n=chosen:self.node_var.set(n))
-                self._ui(lambda d=delay:self.delay_var.set(f"{d} ms" if d is not None else "unknown"))
-            except Exception as e:
-                if woken:
-                    self.log(f"[WATCH] 无健康备用日本节点：{e}；为避免浏览器挂在死代理上，停止加速并恢复直连。")
-                    self._teardown()
-                    self._ui(lambda:self.status_var.set("节点不可用（已停止）"))
-                    self._ui(lambda:self.node_var.set("-"))
-                    self._ui(lambda:self.delay_var.set("-"))
-                    return
-                fails+=1
-                self.log(f"[WATCH] 所选服务健康检查失败（{fails}/3）：{e}")
-                if fails>=3:
-                    fails=0
-                    try:
-                        with self._selection_lock:
-                            chosen,delay=sel.auto_select("FLY-JP",wait_s=10,exclude={current})
-                        self._remember_node(chosen)
-                        self._ui(lambda n=chosen:self.node_var.set(n))
-                        self._ui(lambda d=delay:self.delay_var.set(f"{d} ms" if d is not None else "unknown"))
-                    except Exception as reselect_error:
-                        self.log(f"[WATCH] Reselect failed: {reselect_error}")
+        if self._session:
+            self._request_stop(restart=True)
+            return
+        profiles = {pid: self.profile_by_id[pid] for pid in effective}
+        tun = any(needs_tun(p) for p in profiles.values())
+        elevate = tun and not is_admin()
+        if elevate:
+            self.log("[FLY] TUN 需要 UAC，仅授权给已验证的 mihomo.exe。")
+        self.status_var.set("启动中...")
+        self.start_btn.configure(state="disabled")
+        self._session = RoutingSession(PATHS, self.core, self.sysproxy, self.log, self._session_event)
+        threading.Thread(target=self._session.run, args=(profiles, selected, tun, elevate),
+                         name="fly-session", daemon=True).start()
 
     def _ui(self, fn):
-        """把 UI 更新投递回主线程；窗口已销毁时安静丢弃。"""
-        try:
-            self.root.after(0, fn)
-        except (RuntimeError, tk.TclError):
-            pass
+        # Tk.after itself can block a worker waiting for the Tcl interpreter.
+        self._callbacks.put(fn)
 
-    def _on_core_exit(self, code):
-        """内核意外退出：立刻还原系统代理，并让界面如实反映状态。
+    def _dispatch(self):
+        for _ in range(100):
+            try:
+                callback = self._callbacks.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception:
+                self.root.report_callback_exception(*sys.exc_info())
+            if self._destroyed:
+                return
+        self.root.after(25, self._dispatch)
 
-        不这么做的话，系统代理会一直指向一个没人监听的端口——
-        浏览器全网打不开，而界面还显示“加速中”。"""
-        self._start_token += 1        # 让还在跑的启动流程立刻作废
-        if self._watch_stop:
-            self._watch_stop.set(); self._watch_stop = None
-            self._probe_now.set()   # 叫醒看门狗，让它立刻看到 stop 并退出
-        if self._traffic_stop:
-            self._traffic_stop.set(); self._traffic_stop = None
-        with self._proxy_lock:
-            if self.sysproxy_active:
-                self.sysproxy.restore(); self.sysproxy_active = False
-                self.log("[CORE] 已自动还原系统代理，浏览器恢复直连。")
-        self.selector = None
-        self._ui(lambda: self.status_var.set("内核异常退出"))
-        self._ui(lambda: self.node_var.set("-"))
-        self._ui(lambda: self.delay_var.set("-"))
-        self._ui(lambda: self.speed_chart.idle())
-        self._ui(lambda: self.start_btn.configure(state="normal"))
-        self._ui(lambda: self.toast("已自动还原系统代理。详情见日志，可重新点“一键加速”。",
-                                    "warn", "加速内核意外退出"))
+    def _session_event(self, session, event, data):
+        self._ui(lambda: self._apply_session_event(session, event, data))
 
-    def _teardown(self):
-        self._start_cancel.set()
-        # 令牌一变，还在跑的启动流程下一个检查点就会退出
-        self._start_token += 1
-        if self._watch_stop:
-            self._watch_stop.set(); self._watch_stop=None
-            self._probe_now.set()   # 叫醒看门狗，让它立刻看到 stop 并退出
-        if self._traffic_stop:
-            self._traffic_stop.set(); self._traffic_stop=None
-        self._ui(lambda:self.speed_chart.idle())
-        with self._proxy_lock:
-            if self.sysproxy_active:
-                self.sysproxy.restore(); self.sysproxy_active=False
-        self.core.stop(); self.selector=None
+    def _apply_session_event(self, session, event, data):
+        if session is not self._session:
+            return
+        if event == "stopped":
+            self._session = None
+            if self._closing:
+                self._finish_close()
+                return
+            self.speed_chart.idle()
+            self.node_var.set("-")
+            self.delay_var.set("-")
+            self.start_btn.configure(state="normal")
+            self.switch_btn.configure(state="normal")
+            self.status_var.set("加速异常" if data else "已停止")
+            restart, self._restart = self._restart, False
+            if data:
+                self.toast(data, "err", "加速已中断")
+            elif restart:
+                self.start_accel()
+            else:
+                self.log("[FLY] 加速已停止。")
+        elif session.cancel.is_set() or self._closing:
+            return
+        elif event == "status":
+            self.status_var.set(data)
+        elif event == "node":
+            name, delay = data
+            self.node_var.set(name)
+            self.delay_var.set(f"{delay} ms" if delay is not None else "unknown")
+        elif event == "running":
+            self.status_var.set(f"加速中（{data} 项）")
+            self.start_btn.configure(state="normal")
+            self._start_traffic_monitor()
+            self._refresh_subscription_info(force=True)
+        elif event == "switched":
+            self.switch_btn.configure(state="normal")
+            if data:
+                self.toast(data, "err", "换节点失败")
+
+    def switch_node(self):
+        if self._closing or not self._session or not self._session.selector:
+            self.toast("请先启动加速。")
+        elif self._session.switch_node():
+            self.switch_btn.configure(state="disabled")
+        else:
+            self.toast("正在进行节点检测/切换，请稍后再试。")
+
+    def _request_stop(self, restart=False):
+        self._autostart_deadline = 0
+        self._restart = restart
+        if self._session:
+            self._session.stop()
+            self.start_btn.configure(state="disabled")
+            self.status_var.set("正在退出..." if self._closing else "停止中...")
 
     def stop_accel(self):
-        self._teardown()
-        self.node_var.set("-"); self.delay_var.set("-"); self.status_var.set("已停止")
-        self.log("[FLY] 加速已停止。")
+        self._request_stop()
 
     def on_close(self):
+        if self._closing:
+            return
         self._closing = True
-        self._start_token += 1
-        self._start_cancel.set()
-        self._probe_now.set()
-        t = self._start_thread
-        if t and t.is_alive():
-            self.log("[FLY] 等待启动流程退出...")
-            t.join(timeout=5)
-        self._teardown()
-        self.usage.save()
+        self._request_stop()
         if self._ui_save_job:
-            try: self.root.after_cancel(self._ui_save_job)
-            except tk.TclError: pass
+            self.root.after_cancel(self._ui_save_job)
         self._save_ui_state()
-        if self.tray:
-            self.tray.stop()
-        try:
-            if self._log_file:
+        if not self._session:
+            self._finish_close()
+
+    def _finish_close(self):
+        def cleanup():
+            try:
+                self.usage.save()
+                if self.tray:
+                    self.tray.stop()
                 with self._log_lock:
-                    self._log_file.flush(); self._log_file.close(); self._log_file=None
-        except OSError:
-            pass
+                    if self._log_file:
+                        self._log_file.close()
+                        self._log_file = None
+            finally:
+                self._ui(self._destroy)
+
+        threading.Thread(target=cleanup, name="fly-close", daemon=True).start()
+
+    def _destroy(self):
+        self._destroyed = True
         self.root.destroy()
 
-class SettingsWindow(tk.Toplevel):
-    def __init__(self,master,profiles,on_saved):
-        super().__init__(master)
-        self.title("FLY - 节点 / 应用设置"); self.geometry("740x740"); style_toplevel(self)
-        ensure_private_files(PATHS)
-        src=load_node_source(PATHS); app=load_app_settings(PATHS)
-        self.on_saved=on_saved
-        self.mode=tk.StringVar(value=src.get("mode","file"))
-        self._sub_urls=list(src.get("subscription_urls",[]))
-        self.timeout=tk.StringVar(value=str(app.get("latency_timeout_ms",5000)))
-        self.sticky=tk.StringVar(value=str(app.get("sticky_max_delay_ms",1000)))
-        self.close_to_tray=tk.BooleanVar(value=bool(app.get("close_to_tray",True)))
-        self.tun_profiles=[r for r in profiles if _needs_tun(r)]
-        exes=app.get("game_exes",{})
-        self.exe_vars={r["id"]:tk.StringVar(value=str(exes.get(r["id"],""))) for r in self.tun_profiles}
-
-        f=ttk.Frame(self,padding=14); f.pack(fill="both",expand=True)
-        box=ttk.LabelFrame(f,text="你的节点来源",padding=10); box.pack(fill="x")
-        ttk.Radiobutton(box,text="本地 private\\nodes.yaml",variable=self.mode,value="file").pack(anchor="w")
-        ttk.Radiobutton(box,text="Clash/Mihomo 订阅 URL（可填多条，每行一个；节点合并使用，一家挂了自动用另一家）",
-                        variable=self.mode,value="subscription").pack(anchor="w",pady=(8,0))
-        self.sub_text=tk.Text(box,height=3,font=FONTS["mono"],relief="flat",bd=0,bg=C["card"],
-                              highlightthickness=1,highlightbackground=C["border"],highlightcolor=C["accent"],
-                              padx=8,pady=6)
-        self.sub_text.pack(fill="x",pady=(7,0))
-        self.sub_text.insert("1.0","\n".join(self._sub_urls))
-        ttk.Button(box,text="打开 nodes.yaml",command=lambda:os.startfile(str(PATHS.nodes_yaml))).pack(anchor="w",pady=(10,0))
-
-        auto=ttk.LabelFrame(f,text="日本节点自动选择",padding=10); auto.pack(fill="x",pady=(12,0))
-        ttk.Label(auto,text="只筛选名称含 Japan / JPN / JP / 日本 / Tokyo / Osaka / 🇯🇵 的节点；选线与保活都会验证所选配置的服务目标，避免“Google 能通但游戏站点被挡”的假健康。",wraplength=650).pack(anchor="w")
-        rr=ttk.Frame(auto); rr.pack(fill="x",pady=(10,0))
-        ttk.Label(rr,text="超时 (ms)").pack(side="left"); ttk.Entry(rr,textvariable=self.timeout,width=10).pack(side="left",padx=(8,18))
-        ttk.Label(rr,text="延迟不超过").pack(side="left"); ttk.Entry(rr,textvariable=self.sticky,width=10).pack(side="left",padx=(8,4)); ttk.Label(rr,text="ms 时沿用上次节点").pack(side="left")
-
-        if self.tun_profiles:
-            nk=ttk.LabelFrame(f,text="TUN 配置的可执行文件（可选，仅用于按进程名分流，不会自动启动游戏）",padding=10)
-            nk.pack(fill="x",pady=(12,0))
-            for r in self.tun_profiles:
-                rr=ttk.Frame(nk); rr.pack(fill="x",pady=(0,6))
-                ttk.Label(rr,text=r["name"],width=22).pack(side="left")
-                ttk.Entry(rr,textvariable=self.exe_vars[r["id"]]).pack(side="left",fill="x",expand=True)
-                ttk.Button(rr,text="浏览...",command=lambda pid=r["id"]:self.browse(pid)).pack(side="left",padx=(8,0))
-
-        if win_tray.available():
-            ttk.Checkbutton(f,variable=self.close_to_tray,
-                            text="关闭或最小化窗口时收进系统托盘（右键托盘图标可退出 FLY）").pack(anchor="w",pady=(12,0))
-        ttk.Label(f,text="订阅 URL、UUID 等凭据只保存在本机 private\\ 目录，已被 Git 排除。FLY 不提供节点、账号、会员或 VPS 服务。",
-                  wraplength=670).pack(anchor="w",pady=(14,0))
-        ttk.Button(f,text="保存",style="Accent.TButton",command=self.save).pack(anchor="e",pady=(14,0))
-
-    def browse(self,pid):
-        p=filedialog.askopenfilename(filetypes=[("Windows executable","*.exe"),("All files","*.*")])
-        if p:self.exe_vars[pid].set(p)
-
-    def save(self):
-        try:
-            timeout=int(self.timeout.get().strip()); sticky=int(self.sticky.get().strip())
-            if timeout<1000 or timeout>30000 or sticky<100: raise ValueError
-        except ValueError:
-            toast(self,"请输入有效数值：超时 1000–30000ms，沿用阈值 ≥100ms。","err"); return
-        urls=[u.strip() for u in self.sub_text.get("1.0","end").splitlines() if u.strip()]
-        save_json(PATHS.node_source,{"mode":self.mode.get(),
-                                     "subscription_urls":urls,
-                                     "subscription_url":urls[0] if urls else ""})
-        values={}
-        for pid,var in self.exe_vars.items():
-            value=var.get().strip()
-            name=Path(value).name if value else ""
-            if any(ch in name for ch in (",","#","\n","\r")):
-                toast(self,f"可执行文件名含分流规则不允许的字符：{name}","err"); return
-            values[pid]=value
-        def mutate(app):
-            exes=dict(app.get("game_exes",{})); exes.update(values)
-            app["game_exes"]=exes
-            app["latency_timeout_ms"]=timeout
-            app["sticky_max_delay_ms"]=sticky
-            app["close_to_tray"]=bool(self.close_to_tray.get())
-        update_app_settings(PATHS, mutator=mutate)
-        self.on_saved(); toast(self.master,"设置已保存。","ok"); self.destroy()
-
-class CustomSitesWindow(tk.Toplevel):
-    def __init__(self,master,on_saved):
-        super().__init__(master)
-        self.title("FLY - 添加/管理加速网站"); self.geometry("640x520"); style_toplevel(self)
-        self.on_saved=on_saved
-
-        f=ttk.Frame(self,padding=14); f.pack(fill="both",expand=True)
-        ttk.Label(f,text="添加要加速的网站",font=FONTS["h3"]).pack(anchor="w")
-        ttk.Label(f,text="粘贴网址（或直接填域名），自动生成分流配置并出现在主界面列表；只保存在本机，不会上传。",
-                  wraplength=600).pack(anchor="w",pady=(4,8))
-
-        form=ttk.Frame(f); form.pack(fill="x")
-        ttk.Label(form,text="网址").pack(side="left")
-        self.url_var=tk.StringVar()
-        ttk.Entry(form,textvariable=self.url_var).pack(side="left",fill="x",expand=True,padx=(8,12))
-        ttk.Label(form,text="名称(可选)").pack(side="left")
-        self.name_var=tk.StringVar()
-        ttk.Entry(form,textvariable=self.name_var,width=16).pack(side="left",padx=(8,12))
-        ttk.Button(form,text="添加",style="Accent.TButton",command=self.add_site).pack(side="left")
-
-        ttk.Label(f,text="我的加速网站：",font=FONTS["ui_b"]).pack(anchor="w",pady=(14,4))
-        self.listf=ttk.Frame(f); self.listf.pack(fill="both",expand=True)
-        self.refresh_list()
-
-        bottom=ttk.Frame(f); bottom.pack(fill="x",pady=(10,0))
-        ttk.Label(bottom,text="站点由第三方运营，请遵守所在地法律与站点条款。",foreground="#888").pack(side="left")
-        ttk.Button(bottom,text="高级编辑 (JSON)...",command=self.open_json_editor).pack(side="right")
-
-    def refresh_list(self):
-        for child in self.listf.winfo_children():
-            child.destroy()
-        self.customs=load_custom_profiles(PATHS)
-        if not self.customs:
-            ttk.Label(self.listf,text="（还没有添加过网站）",foreground="#888").pack(anchor="w")
-        for p in self.customs:
-            row=ttk.Frame(self.listf); row.pack(fill="x",pady=2)
-            ttk.Label(row,text=p["name"],width=24).pack(side="left")
-            ttk.Label(row,text=" / ".join(p.get("domains",[])[:3]),foreground="#888").pack(side="left",padx=(6,0))
-            ttk.Button(row,text="删除",width=6,
-                       command=lambda pid=p["id"],name=p["name"]:self.remove_site(pid,name)).pack(side="right")
-
-    def add_site(self):
-        try:
-            profile=profile_from_url(self.url_var.get(),self.name_var.get())
-        except Exception as e:
-            toast(self,str(e),"err"); return
-        existing=load_custom_profiles(PATHS)
-        taken={p["id"] for p in list_routing_profiles(PATHS)}
-        pid=profile["id"]; n=2
-        while profile["id"] in taken:
-            profile["id"]=f"{pid}-{n}"; n+=1
-        cleaned=[{k:v for k,v in p.items() if k not in ("source","invalid_values")} for p in existing]
-        cleaned.append(profile)
-        save_custom_profiles(PATHS,cleaned)
-        self.url_var.set(""); self.name_var.set("")
-        self.refresh_list(); self.on_saved(profile["id"])
-        toast(self,f"已添加「{profile['name']}」，并在主界面自动勾选。","ok")
-
-    def remove_site(self,pid,name):
-        if not messagebox.askyesno("FLY",f"删除「{name}」？",parent=self): return
-        cleaned=[{k:v for k,v in p.items() if k not in ("source","invalid_values")}
-                 for p in load_custom_profiles(PATHS) if p["id"]!=pid]
-        save_custom_profiles(PATHS,cleaned)
-        self.refresh_list(); self.on_saved()
-
-    def open_json_editor(self):
-        CustomProfilesWindow(self,self._json_saved)
-
-    def _json_saved(self):
-        self.refresh_list(); self.on_saved()
-
-class CustomProfilesWindow(tk.Toplevel):
-    TEMPLATE = {
-        "profiles": [{
-            "id": "my-jp-service",
-            "name": "My JP Service",
-            "category": "Custom",
-            "launch_mode": "browser",
-            "domains": ["example.jp"],
-            "keywords": [],
-            "ip_cidrs": [],
-            "processes": [],
-            "ports": [],
-            "latency_test_urls": ["https://example.jp/"]
-        }]
-    }
-    def __init__(self,master,on_saved):
-        super().__init__(master)
-        self.title("FLY - 本地自定义配置"); self.geometry("780x650"); style_toplevel(self)
-        self.on_saved=on_saved
-        f=ttk.Frame(self,padding=12); f.pack(fill="both",expand=True)
-        ttk.Label(f,text="本地 JSON 配置编辑器",font=FONTS["h3"]).pack(anchor="w")
-        ttk.Label(f,text="内容保存在 private\\custom_profiles.json，永远不会被提交。domains / processes / ip_cidrs / ports 只写你明确要代理的流量；注意 ports 是全系统级按端口匹配（如填 443 等于全部 HTTPS），请谨慎使用。",wraplength=740).pack(anchor="w",pady=(4,8))
-        self.text=tk.Text(f,wrap="none",font=FONTS["mono"],relief="flat",bd=0,bg=C["card"],
-                          highlightthickness=1,highlightbackground=C["border"],highlightcolor=C["accent"],
-                          padx=10,pady=8)
-        self.text.pack(fill="both",expand=True)
-        current={"profiles":[{k:v for k,v in p.items() if k not in ("source","invalid_values")} for p in load_custom_profiles(PATHS)]}
-        if not current["profiles"]: current=self.TEMPLATE
-        self.text.insert("1.0",json.dumps(current,ensure_ascii=False,indent=2))
-        row=ttk.Frame(f); row.pack(fill="x",pady=(8,0))
-        ttk.Button(row,text="保存本地配置",style="Accent.TButton",command=self.save).pack(side="right")
-
-    def save(self):
-        try:
-            data=json.loads(self.text.get("1.0","end"))
-            if not isinstance(data,dict) or not isinstance(data.get("profiles"),list):
-                raise ValueError("顶层必须包含 profiles 数组。")
-            ids=set(); problems=[]
-            reserved={p["id"] for p in list_routing_profiles(PATHS) if p.get("source")=="builtin"}
-            for p in data["profiles"]:
-                if not isinstance(p,dict): raise ValueError("每个配置必须是对象。")
-                pid=str(p.get("id","")).strip(); name=str(p.get("name","")).strip()
-                if not pid or not name: raise ValueError("每个配置都需要 id 和 name。")
-                if pid in reserved: raise ValueError(f"配置 id 与内置配置冲突：{pid}")
-                if pid in ids: raise ValueError(f"配置 id 重复：{pid}")
-                if "sort" in p:
-                    try: int(p["sort"])
-                    except (TypeError, ValueError):
-                        raise ValueError(f"配置 {pid} 的 sort 必须是整数。")
-                if not profile_has_effect(p):
-                    raise ValueError(f"配置 {pid} 不含任何 domains/keywords/ip_cidrs/ports/processes/full_browser 规则。")
-                ids.add(pid)
-                problems += [f"{pid}: {x}" for x in validate_profile(p)]
-            if problems:
-                raise ValueError("以下字段不合法：\n" + "\n".join(problems[:10]))
-            save_custom_profiles(PATHS,data["profiles"])
-        except Exception as e:
-            toast(self,str(e),"err","配置 JSON 无效"); return
-        self.on_saved(); toast(self.master,"自定义配置已保存到本机。","ok"); self.destroy()
 
 def main():
     p=argparse.ArgumentParser(add_help=False)

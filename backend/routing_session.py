@@ -1,0 +1,180 @@
+"""One acceleration run. Only its owner thread starts/stops the core and proxy."""
+
+from __future__ import annotations
+
+import threading
+
+from .config import load_app_settings, update_app_settings
+from .core_manager import DialFailureTracker
+from .launcher import log_hints
+from .mihomo_api import JapanNodeSelector, MihomoApi
+
+
+def latency_targets(profiles):
+    """Custom homepages are ranking hints, never a condition for starting."""
+    required, optional = [], []
+    for profile in profiles:
+        urls = optional if profile.get("source") == "custom" else required
+        urls.extend(profile.get("latency_test_urls", ()))
+    required = list(dict.fromkeys(u for u in required if u))
+    return required, [u for u in dict.fromkeys(optional) if u and u not in required]
+
+
+class RoutingSession:
+    def __init__(self, paths, core, proxy, log, emit):
+        self.paths, self.core, self.proxy = paths, core, proxy
+        self.log, self.emit = log, emit
+        self.cancel = threading.Event()
+        self._wake = threading.Event()
+        self._dial = DialFailureTracker()
+        self._selection = threading.Lock()
+        self._reason = None
+        self._reason_lock = threading.Lock()
+        self.selector = None
+
+    def stop(self, reason=None):
+        """May be called from Tk, the process watcher or the watchdog."""
+        with self._reason_lock:
+            if not self.cancel.is_set():
+                self._reason = reason
+                self.cancel.set()
+        self._wake.set()
+
+    def _on_line(self, line):
+        if self._dial.feed(line):
+            self.log("[WATCH] 内核连续报告出站失败，立即重新检测。")
+            self._wake.set()
+
+    def _make_selector(self, settings, selected):
+        required, optional = latency_targets(selected)
+        return JapanNodeSelector(
+            MihomoApi(settings["controller_port"], settings["api_secret"]),
+            self.log,
+            keywords=settings["jp_keywords"],
+            required_urls=required,
+            optional_urls=optional,
+            timeout_ms=settings["latency_timeout_ms"],
+            light_url=settings["latency_test_url"],
+            cancel_event=self.cancel,
+            total_timeout_s=35,
+        )
+
+    def run(self, profiles, selected, tun, elevate):
+        """Run in a worker. The UI starts a successor only after 'stopped'."""
+        proxy_enabled = False
+        self.core.on_exit = lambda code: self.stop(f"内核异常退出（退出码 {code}）")
+        self.core.on_line = self._on_line
+        try:
+            if self.cancel.is_set():
+                return
+            self.log("[FLY] 本次加速：" + "、".join(p["name"] for p in profiles.values()))
+            self.emit(self, "status", "启动内核...")
+            self.core.start(list(profiles), elevate=elevate, cancel_event=self.cancel)
+            if self.cancel.is_set():
+                return
+            self.emit(self, "status", "检测日本节点...")
+            settings = load_app_settings(self.paths)
+            selector = self._make_selector(settings, [profiles[pid] for pid in selected])
+            node = selector.auto_select(
+                "FLY-JP",
+                wait_s=20,
+                preferred=settings.get("last_node") or None,
+                sticky_max_delay_ms=settings["sticky_max_delay_ms"],
+            )
+            if self.cancel.is_set():
+                return
+            if not tun:
+                self.proxy.enable(int(settings["mixed_port"]))
+                proxy_enabled = True
+            if self.cancel.is_set():
+                return
+            self.selector = selector
+            self._publish_node(*node)
+            log_hints(self.paths, selected, self.log, profiles=profiles)
+            self.emit(self, "running", len(profiles))
+            threading.Thread(target=self._watchdog, name="fly-watchdog", daemon=True).start()
+            self.cancel.wait()
+        except Exception as exc:
+            if not self.cancel.is_set():
+                self.log(f"[ERROR] {exc}")
+                self.stop(f"启动失败：{exc}")
+        finally:
+            self.stop()
+            # Each step must run even if a Windows registry operation fails.
+            if proxy_enabled:
+                try:
+                    self.proxy.restore()
+                except Exception as exc:
+                    self._reason = f"系统代理恢复失败，请检查代理设置：{exc}"
+                    self.log(f"[ERROR] {self._reason}")
+            try:
+                self.core.stop()
+            except Exception as exc:
+                self._reason = f"内核停止失败：{exc}"
+                self.log(f"[ERROR] {self._reason}")
+            self.core.on_line = self.core.on_exit = None
+            self.emit(self, "stopped", self._reason)
+
+    def _publish_node(self, name, delay):
+        if self.cancel.is_set():
+            return
+        try:
+            update_app_settings(self.paths, {"last_node": str(name)})
+        except OSError as exc:
+            self.log(f"[CONFIG] 无法保存节点：{exc}")
+        self.emit(self, "node", (name, delay))
+
+    def switch_node(self):
+        if self.cancel.is_set() or not self.selector or not self._selection.acquire(False):
+            return False
+
+        def work():
+            try:
+                self._publish_node(*self.selector.cycle_next("FLY-JP"))
+            except Exception as exc:
+                self.emit(self, "switched", str(exc))
+            else:
+                self.emit(self, "switched", None)
+            finally:
+                self._selection.release()
+
+        threading.Thread(target=work, name="fly-switch", daemon=True).start()
+        return True
+
+    def _watchdog(self):
+        failures = 0
+        while not self.cancel.is_set():
+            urgent = self._wake.wait(60)
+            self._wake.clear()
+            if self.cancel.is_set():
+                return
+            with self._selection:
+                if self.cancel.is_set():
+                    return
+                current = None
+                try:
+                    current = self.selector.api.get_group("FLY-JP").get("now")
+                    if not current:
+                        raise RuntimeError("没有当前节点")
+                    if not urgent:
+                        self.selector.measure_light(current)
+                        failures = 0
+                        continue
+                except Exception as exc:
+                    failures += 1
+                    self.log(f"[WATCH] 健康检查失败（{failures}/3）：{exc}")
+                    if not urgent and failures < 3:
+                        continue
+                failures = 0
+                try:
+                    node = self.selector.auto_select(
+                        "FLY-JP", wait_s=10, exclude={current} if current else set()
+                    )
+                    self._publish_node(*node)
+                except Exception as exc:
+                    if self.cancel.is_set():
+                        return
+                    self.log(f"[WATCH] 无健康备用日本节点：{exc}")
+                    if urgent:
+                        self.stop("节点不可用，已停止加速。")
+                        return

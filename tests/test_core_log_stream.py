@@ -1,5 +1,8 @@
 """API 日志流：提权内核唯一的日志通道，故障切换信号依赖它。"""
 import json, threading, time, unittest
+from unittest import mock
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from backend.core_log_stream import CoreLogStream, start_stream
@@ -61,6 +64,26 @@ class LogStreamTests(unittest.TestCase):
         self._run()
         self.assertIn(dial, self.payloads)                     # 喂给 DialFailureTracker 的原文
         self.assertTrue(any(dial in x for x in self.logs))     # 用户可见日志
+
+    def test_windows_proxy_is_not_used_even_without_loopback_exclusion(self):
+        with mock.patch.object(urllib.request, "getproxies", return_value={"http": "http://127.0.0.1:1"}), \
+             mock.patch.object(urllib.request, "proxy_bypass", return_value=False), \
+             mock.patch.object(urllib.request, "_opener", None):
+            stream = CoreLogStream(self.port, SECRET, None, self.logs.append, threading.Event(), lambda: True)
+            with stream._open() as resp:
+                self.assertEqual(resp.status, 200)
+        self.assertEqual(StreamHandler.seen_headers[0]["Authorization"], f"Bearer {SECRET}")
+
+    def test_controller_redirects_are_refused(self):
+        def redirect(handler):
+            handler.send_response(302)
+            handler.send_header("Location", "/other")
+            handler.end_headers()
+        stream = CoreLogStream(self.port, SECRET, None, self.logs.append, threading.Event(), lambda: True)
+        with mock.patch.object(StreamHandler, "do_GET", redirect), self.assertRaises(urllib.error.HTTPError) as err:
+            stream._open()
+        self.assertEqual(err.exception.code, 302)
+        err.exception.close()
 
     def test_auth_header_is_sent(self):
         StreamHandler.lines = [{"type": "info", "payload": "x"}]

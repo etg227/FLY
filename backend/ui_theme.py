@@ -203,8 +203,11 @@ def loop(widget, name, step, interval=33):
     def tick():
         jobs.pop(name, None)
         try:
-            step(time.perf_counter() - start)
-            jobs[name] = widget.after(interval, tick)
+            if widget.winfo_ismapped():
+                step(time.perf_counter() - start)
+                jobs[name] = widget.after(interval, tick)
+            else:
+                jobs[name] = widget.after(250, tick)
         except tk.TclError:
             pass
     tick()
@@ -311,7 +314,7 @@ class RoundButton(tk.Canvas):
         self._command = command
         self._kind = kind
         self._radius = radius
-        self._font = font or FONTS["ui_b"]
+        self._font = tkfont.Font(root=self, font=font or FONTS["ui_b"])
         self._state = "normal"
         self._busy_capable = busy
         self._phase = 0.0
@@ -388,7 +391,7 @@ class RoundButton(tk.Canvas):
         cy = (h - 3) / 2 if raised else h / 2
         label = self._text
         sub = (self._busy_text or self._subtitle) if busy else self._subtitle
-        ft = tkfont.Font(font=self._font)
+        ft = self._font
         if busy:
             sr = 8 if sub else 7
             tw = ft.measure(label)
@@ -456,6 +459,7 @@ class StatusPill(tk.Canvas):
     def __init__(self, master, variable, bg=None, on_dark=False, **kw):
         super().__init__(master, bg=bg or _bg_of(master), highlightthickness=0, bd=0, height=30, **kw)
         self.var, self.on_dark = variable, on_dark
+        self._font = tkfont.Font(root=self, font=FONTS["ui_b"])
         self._trace = variable.trace_add("write", lambda *_: self._draw())
         self.bind("<Destroy>", self._untrace)
         self._draw()
@@ -472,8 +476,7 @@ class StatusPill(tk.Canvas):
         except tk.TclError:
             return
         color = status_color(text)
-        ft = tkfont.Font(font=FONTS["ui_b"])
-        w = ft.measure(text) + 40
+        w = self._font.measure(text) + 40
         self.configure(width=w)
         self.delete("all")
         fill = "#FFFFFF" if self.on_dark else _mix(color, "#FFFFFF", .86)
@@ -507,15 +510,23 @@ class Hero(tk.Canvas):
     def __init__(self, master, title, subtitle, badge="", height=170, **kw):
         super().__init__(master, bg=_bg_of(master), highlightthickness=0, bd=0, height=height, **kw)
         self.title, self.subtitle, self.badge = title, subtitle, badge
-        self.bind("<Configure>", lambda e: self._draw())
+        self._title_font = tkfont.Font(root=self, font=FONTS["h1"])
+        self._badge_font = tkfont.Font(root=self, font=FONTS["small"])
+        self._node_font = tkfont.Font(root=self, font=FONTS["h3"])
+        self._pending_draw = None
+        self.bind("<Configure>", self._schedule_draw)
         self._overlay = []
         self._side = None
+
+    def _schedule_draw(self, *_):
+        if self._pending_draw is None:
+            self._pending_draw = self.after_idle(self._draw)
 
     def bind_side(self, label, value_var, sub_label, sub_var):
         """右侧信息块（当前节点 / 延迟），跟随 StringVar 实时重画。"""
         self._side = (label, value_var, sub_label, sub_var)
         for var in (value_var, sub_var):
-            var.trace_add("write", lambda *_: self.after_idle(self._draw))
+            var.trace_add("write", self._schedule_draw)
         self._draw()
 
     def place_widget(self, widget, relx_right=24, y=22):
@@ -523,6 +534,7 @@ class Hero(tk.Canvas):
         self._draw()
 
     def _draw(self):
+        self._pending_draw = None
         w, h = self.winfo_width(), self.winfo_height()
         if w < 10:
             return
@@ -549,8 +561,8 @@ class Hero(tk.Canvas):
             self.create_polygon(pts, fill=bg, outline=bg)
         self.create_text(32, 46, text=self.title, anchor="w", fill="#FFFFFF", font=FONTS["h1"])
         if self.badge:
-            ft = tkfont.Font(font=FONTS["small"])
-            tw = tkfont.Font(font=FONTS["h1"]).measure(self.title)
+            ft = self._badge_font
+            tw = self._title_font.measure(self.title)
             bx = 32 + tw + 14
             bw = ft.measure(self.badge) + 18
             rounded_rect(self, bx, 34, bx + bw, 58, 11, fill=_mix(C["accent"], "#FFFFFF", .25), outline="")
@@ -564,7 +576,7 @@ class Hero(tk.Canvas):
                 value, sub = var.get(), sub_var.get()
             except tk.TclError:
                 value, sub = "-", "-"
-            ft = tkfont.Font(font=FONTS["h3"])
+            ft = self._node_font
             if ft.measure(value) > side_w - 20:
                 while len(value) > 1 and ft.measure(value + "…") > side_w - 20:
                     value = value[:-1]

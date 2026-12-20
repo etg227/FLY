@@ -1,0 +1,29 @@
+{
+  "id": "spotify",
+  "name": "Spotify",
+  "category": "Services",
+  "sort": 66,
+  "launch_mode": "tun",
+  "url": "https://open.spotify.com/",
+  "domains": [
+    "spotify.com",
+    "spotifycdn.com",
+    "spotifycdn.net",
+    "scdn.co",
+    "pscdn.co",
+    "spoti.fi",
+    "spotify.link",
+    "audio-ak-spotify-com.akamaized.net",
+    "audio4-ak-spotify-com.akamaized.net",
+    "heads-ak-spotify-com.akamaized.net",
+    "heads4-ak-spotify-com.akamaized.net",
+    "spotify.map.fastly.net",
+    "spotify.map.fastlylb.net",
+    "spotify.com.edgesuite.net"
+  ],
+  "keywords": [],
+  "ip_cidrs": [],
+  "processes": ["Spotify.exe"],
+  "ports": [],
+  "latency_test_urls": ["https://open.spotify.com/robots.txt"]
+}

@@ -112,7 +112,7 @@ class ControlCharacterTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
 
     def test_plain_values_still_pass(self):
-        from backend.config import RULE_FIELDS, _clean_rule_values
+        from backend.config import _clean_rule_values
         ok, bad = _clean_rule_values("domains", ["dmm.co.jp", "*.dmmgames.com"])
         self.assertEqual((len(ok), bad), (2, []))
         ok, bad = _clean_rule_values("processes", ["My Game.exe"])
