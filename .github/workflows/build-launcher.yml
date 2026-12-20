@@ -18,9 +18,10 @@ jobs:
           python-version: "3.12"
       - name: Build launcher.exe
         run: |
-          pip install "pyinstaller>=6.9"
-          pyinstaller --onefile --noconsole --name launcher launcher.py
+          python -m pip install "pyinstaller>=6.9"
+          python scripts/build_launcher.py
       - name: Attach to release
         uses: softprops/action-gh-release@v2
         with:
+          overwrite_files: false
           files: dist/launcher.exe

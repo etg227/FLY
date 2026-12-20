@@ -1,10 +1,10 @@
 name: Windows Offline Standalone Launcher Smoke
 
 on:
-  push:
-    branches:
-      - hotfix/v0.9.2-offline-bootstrap
+  pull_request:
     paths:
+      - "launcher.py"
+      - "scripts/build_launcher.py"
       - ".github/workflows/windows-offline-launcher-smoke.yml"
   workflow_dispatch:
 
@@ -78,7 +78,7 @@ jobs:
             }
 
             foreach($required in @(
-              "main.py","VERSION","backend\config.py","rules",
+              "main.py","VERSION","backend\config.py","backend\routing_session.py","rules\spotify.json",
               "core\mihomo-verified.zip","core\mihomo.exe","runtime\fly.log"
             )){
               $full=Join-Path $dir $required

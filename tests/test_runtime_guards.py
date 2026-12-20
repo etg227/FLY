@@ -72,7 +72,10 @@ class WindowsGuards(unittest.TestCase):
         core._notify_exit(mock.Mock())
         self.assertFalse(core._stream_stop.is_set())
 
-    @unittest.skipUnless(os.name == "nt", "native Windows file lock")
+
+
+@unittest.skipUnless(os.name == "nt", "native Windows file lock")
+class NativeWindowsTests(unittest.TestCase):
     def test_native_missing_file_reports_current_error(self):
         win = elevated_launch._real_backend()
         with tempfile.TemporaryDirectory() as tmp:

@@ -24,14 +24,15 @@ def _kernel():
 
 
 class SingleInstance:
-    def __init__(self, name=r"Local\FLY-etg227-main"):
+    def __init__(self, name=r"Local\FLY-etg227-main", *, wait_existing=True):
         self.name = name
+        self.wait_existing = wait_existing
         self.handle = None
         self.owned = False
         self._api = _kernel() if os.name == "nt" else None
 
     def acquire(self, wait_ms=0):
-        """Pass None to reject an existing object without a recursive wait."""
+        """The launcher rejects an existing object without a recursive wait."""
         api = self._api
         if api is None:
             self.owned = True
@@ -45,7 +46,7 @@ class SingleInstance:
             raise OSError(err, ctypes.FormatError(err) or "CreateMutexW failed")
         try:
             if err == ERROR_ALREADY_EXISTS:
-                if wait_ms is None:
+                if not self.wait_existing:
                     return False
                 rc = api.WaitForSingleObject(handle, max(0, int(wait_ms)))
                 if rc == WAIT_TIMEOUT:
