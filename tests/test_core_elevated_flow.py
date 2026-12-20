@@ -1,5 +1,5 @@
 """提权路径下 CoreManager 的行为：日志走 API 流、退出被感知、stop 能终止。"""
-import hashlib, subprocess, tempfile, threading, time, unittest
+import hashlib, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -105,6 +105,78 @@ class ElevatedFlowTests(unittest.TestCase):
         self.assertTrue(proc.closed, "句柄必须关闭")
         self.assertTrue(rec[0]["stop"].is_set())
         self.assertEqual(exits, [], "主动停止不算意外退出")
+
+    def test_stop_waits_for_job_exit_even_when_both_requests_are_denied(self):
+        mgr, logs, exits, _ = _mk(".")
+        proc = mgr.process = FakeElevated()
+        proc.terminate = proc.kill = mock.Mock(side_effect=PermissionError())
+
+        def finish_exit(timeout):
+            self.assertGreater(timeout, 0)
+            proc.exit(1)
+            return proc.returncode
+
+        proc.wait = finish_exit
+        mgr.stop()
+        self.assertTrue(proc.closed)
+        self.assertIsNone(mgr.process)
+        self.assertEqual(logs[-1], "[CORE] Stopped.")
+        self.assertEqual(exits, [])
+
+    def test_stop_rechecks_exit_after_reader_join(self):
+        mgr, _, _, _ = _mk(".")
+        proc = mgr.process = FakeElevated()
+        proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired("mihomo", 2))
+        proc.terminate = proc.kill = mock.Mock(side_effect=PermissionError())
+        reader = mgr.reader_thread = mock.Mock()
+        reader.join.side_effect = lambda timeout: proc.exit(0)
+        reader.is_alive.return_value = False
+        mgr.stop()
+        self.assertTrue(proc.closed)
+        self.assertIsNone(mgr.process)
+
+    def test_stop_keeps_live_process_for_retry(self):
+        mgr, logs, _, _ = _mk(".")
+        proc = mgr.process = FakeElevated()
+        proc.terminate = proc.kill = mock.Mock(side_effect=PermissionError())
+        proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired("mihomo", 2))
+        with self.assertRaisesRegex(CoreError, "无法结束内核"):
+            mgr.stop()
+        self.assertIs(mgr.process, proc)
+        self.assertFalse(proc.closed)
+        self.assertNotIn("[CORE] Stopped.", logs)
+        proc.exit(0)
+        mgr.stop()
+        self.assertTrue(proc.closed)
+
+    def test_stop_does_not_assume_an_unreadable_handle_has_exited(self):
+        mgr, _, _, _ = _mk(".")
+        proc = mgr.process = FakeElevated()
+        proc.poll = mock.Mock(side_effect=OSError("failed to query status"))
+        with self.assertRaises(CoreError):
+            mgr.stop()
+        self.assertIs(mgr.process, proc)
+        self.assertFalse(proc.closed)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows job handles")
+    def test_stop_confirms_real_job_exit_when_termination_is_denied(self):
+        mgr, logs, _, _ = _mk(".")
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+            try:
+                mgr.process = child
+                mgr._assign_job(child)
+                self.assertIsNotNone(mgr._job, logs)
+                # Force the race window, but keep the OS wait and job real.
+                with (mock.patch.object(child, "poll", return_value=None),
+                      mock.patch.object(child, "terminate", side_effect=PermissionError()),
+                      mock.patch.object(child, "kill", side_effect=PermissionError())):
+                    mgr.stop()
+                self.assertIsNotNone(child.returncode)
+                self.assertIsNone(mgr.process)
+            finally:
+                mgr._close_job()
+                if child.poll() is None:
+                    child.kill()
 
     def test_uac_cancel_becomes_friendly_core_error(self):
         mgr, logs, exits, lines = _mk(tempfile.mkdtemp())

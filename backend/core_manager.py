@@ -484,6 +484,22 @@ class CoreManager:
                 self.log("[CORE] 无法清理运行配置中的敏感信息。")
         self.log("[CORE] Mihomo API 身份验证通过，内核就绪。")
 
+    @staticmethod
+    def _terminate_and_wait(proc):
+        try:
+            proc.terminate()
+            return proc.wait(timeout=4)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+        # Closing the Windows job may have started an asynchronous exit.
+        # Even if Windows denies kill(), wait on the original process handle.
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return proc.wait(timeout=2)
+
     def stop(self):
         with self._cleanup_lock:
             self._stopping = True
@@ -499,18 +515,13 @@ class CoreManager:
         if not proc:
             return
 
-        failed = False
-        if proc.poll() is None:
-            self.log("[CORE] Stopping Mihomo...")
-            try:
-                proc.terminate()
-                proc.wait(timeout=4)
-            except Exception:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=2)
-                except Exception:
-                    failed = True
+        try:
+            exited = proc.poll() is not None
+            if not exited:
+                self.log("[CORE] Stopping Mihomo...")
+                exited = self._terminate_and_wait(proc) is not None
+        except (OSError, subprocess.TimeoutExpired):
+            exited = False
 
         # A normal Popen reader should observe EOF after process exit. Give it
         # a short chance to drain remaining logs, then close stdout explicitly
@@ -518,13 +529,19 @@ class CoreManager:
         if reader is not None and reader is not threading.current_thread():
             try: reader.join(timeout=1.0)
             except Exception: pass
-        if not failed or reader is None:
+        if exited or reader is None:
             self._close_stdout(proc)
         if reader is not None and reader is not threading.current_thread() and reader.is_alive():
             try: reader.join(timeout=0.5)
             except Exception: pass
 
-        if failed:
+        if not exited:
+            # The process may have exited while the reader was draining.
+            try:
+                exited = proc.poll() is not None
+            except OSError:
+                pass
+        if not exited:
             # Keep the process handle for a retry. Never close a handle while
             # another thread is still waiting for the elevated process.
             self.process, self.reader_thread = proc, reader
