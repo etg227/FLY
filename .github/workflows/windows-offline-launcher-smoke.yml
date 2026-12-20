@@ -148,5 +148,5 @@ jobs:
               home, cfg, _ = build_runtime_config(paths, ids)
               core.validate(home, cfg, force_verify=True)
               print("Mihomo accepted", ids)
-          '@ | python -
+          '@ | python -X utf8 -
           if ($LASTEXITCODE -ne 0) { throw "Packaged Mihomo validation failed." }
