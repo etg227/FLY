@@ -150,3 +150,23 @@ jobs:
               print("Mihomo accepted", ids)
           '@ | python -X utf8 -
           if ($LASTEXITCODE -ne 0) { throw "Packaged Mihomo validation failed." }
+
+      - name: Checksum the tested Windows launcher
+        if: matrix.os == 'windows-2025' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash "dist/launcher.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "launcher.exe SHA256 $hash"
+          "$hash  launcher.exe" | Set-Content "dist/launcher.exe.sha256" -Encoding ascii
+
+      - name: Save tested Windows preview
+        if: matrix.os == 'windows-2025' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v6
+        with:
+          name: FLY-PR${{ github.event.pull_request.number }}-Windows-x64
+          path: |
+            dist/launcher.exe
+            dist/launcher.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
