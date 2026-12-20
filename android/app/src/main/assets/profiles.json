@@ -1,0 +1,313 @@
+[
+  {
+    "id": "gbf",
+    "name": "Granblue Fantasy",
+    "category": "Games",
+    "sort": 10,
+    "launch_mode": "browser",
+    "url": "https://game.granbluefantasy.jp/",
+    "domains": [
+      "granbluefantasy.jp",
+      "mbga.jp",
+      "mobage.jp"
+    ],
+    "keywords": [
+      "granbluefantasy"
+    ],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://game.granbluefantasy.jp/"
+    ]
+  },
+  {
+    "id": "kancolle",
+    "name": "艦これ",
+    "category": "Games",
+    "sort": 20,
+    "launch_mode": "browser",
+    "url": "https://www.dmm.com/netgame/social/-/gadgets/=/app_id=854854/",
+    "domains": [
+      "dmm.com",
+      "dmm.co.jp",
+      "kancolle-server.com"
+    ],
+    "keywords": [],
+    "ip_cidrs": [
+      "203.104.209.0/24"
+    ],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://www.dmm.com/"
+    ]
+  },
+  {
+    "id": "dmm",
+    "name": "DMM / FANZA",
+    "category": "Platforms",
+    "sort": 30,
+    "launch_mode": "browser",
+    "url": "https://games.dmm.com/",
+    "domains": [
+      "dmm.com",
+      "dmm.co.jp",
+      "dmmgames.com"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://games.dmm.com/"
+    ]
+  },
+  {
+    "id": "dmm_full",
+    "name": "DMM / FANZA 页游（整浏览器）",
+    "category": "Platforms",
+    "sort": 31,
+    "launch_mode": "browser",
+    "full_browser": true,
+    "url": "https://games.dmm.com/",
+    "domains": [
+      "dmm.com",
+      "dmm.co.jp"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://games.dmm.com/"
+    ]
+  },
+  {
+    "id": "umamusume",
+    "name": "ウマ娘 (DMM版)",
+    "category": "Games",
+    "sort": 40,
+    "launch_mode": "tun",
+    "url": "",
+    "domains": [
+      "dmm.com",
+      "dmm.co.jp",
+      "cygames.jp",
+      "umamusume.jp"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [
+      "umamusume.exe",
+      "DMMGamePlayer.exe"
+    ],
+    "ports": [],
+    "latency_test_urls": [
+      "https://umamusume.jp/"
+    ]
+  },
+  {
+    "id": "nikke",
+    "name": "NIKKE",
+    "category": "Games",
+    "sort": 50,
+    "launch_mode": "tun",
+    "url": "https://nikke-jp.com/",
+    "domains": [
+      "nikke-en.com",
+      "nikke-jp.com"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [
+      "nikke.exe"
+    ],
+    "ports": [],
+    "latency_test_urls": [
+      "https://nikke-jp.com/"
+    ]
+  },
+  {
+    "id": "twitter",
+    "name": "Twitter / X",
+    "category": "Services",
+    "sort": 60,
+    "launch_mode": "browser",
+    "url": "https://x.com/",
+    "domains": [
+      "x.com",
+      "twitter.com",
+      "twimg.com",
+      "t.co"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://x.com/robots.txt"
+    ],
+    "always_on": true
+  },
+  {
+    "id": "youtube",
+    "name": "YouTube",
+    "category": "Services",
+    "sort": 61,
+    "launch_mode": "browser",
+    "url": "https://www.youtube.com/",
+    "domains": [
+      "youtube.com",
+      "youtu.be",
+      "youtube-nocookie.com",
+      "googlevideo.com",
+      "ytimg.com",
+      "ggpht.com",
+      "google.com"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://www.youtube.com/generate_204"
+    ],
+    "always_on": true
+  },
+  {
+    "id": "google",
+    "name": "Google 全家桶",
+    "category": "Services",
+    "sort": 62,
+    "launch_mode": "browser",
+    "url": "https://www.google.com/",
+    "domains": [
+      "google.com",
+      "googleapis.com",
+      "gstatic.com",
+      "googleusercontent.com",
+      "gmail.com",
+      "gvt1.com",
+      "recaptcha.net"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://www.google.com/generate_204"
+    ],
+    "always_on": true
+  },
+  {
+    "id": "telegram",
+    "name": "Telegram",
+    "category": "Services",
+    "sort": 63,
+    "launch_mode": "browser",
+    "url": "https://web.telegram.org/",
+    "domains": [
+      "telegram.org",
+      "t.me",
+      "telegram.me",
+      "tdesktop.com",
+      "telesco.pe"
+    ],
+    "keywords": [],
+    "ip_cidrs": [
+      "91.108.4.0/22",
+      "91.108.8.0/22",
+      "91.108.12.0/22",
+      "91.108.16.0/22",
+      "91.108.20.0/22",
+      "91.108.56.0/22",
+      "149.154.160.0/20"
+    ],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://web.telegram.org/"
+    ],
+    "always_on": true
+  },
+  {
+    "id": "discord",
+    "name": "Discord",
+    "category": "Services",
+    "sort": 64,
+    "launch_mode": "tun",
+    "url": "",
+    "domains": [
+      "discord.com",
+      "discord.gg",
+      "discordapp.com",
+      "discordapp.net",
+      "discord.media"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [
+      "Discord.exe"
+    ],
+    "ports": [],
+    "latency_test_urls": [
+      "https://discord.com/robots.txt"
+    ]
+  },
+  {
+    "id": "pixiv",
+    "name": "Pixiv",
+    "category": "Services",
+    "sort": 65,
+    "launch_mode": "browser",
+    "url": "https://www.pixiv.net/",
+    "domains": [
+      "pixiv.net",
+      "pximg.net",
+      "pixiv.org",
+      "fanbox.cc"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [],
+    "ports": [],
+    "latency_test_urls": [
+      "https://www.pixiv.net/robots.txt"
+    ],
+    "always_on": true
+  },
+  {
+    "id": "spotify",
+    "name": "Spotify",
+    "category": "Services",
+    "sort": 66,
+    "launch_mode": "tun",
+    "url": "https://open.spotify.com/",
+    "domains": [
+      "spotify.com",
+      "spotifycdn.com",
+      "spotifycdn.net",
+      "scdn.co",
+      "pscdn.co",
+      "spoti.fi",
+      "spotify.link",
+      "audio-ak-spotify-com.akamaized.net",
+      "audio4-ak-spotify-com.akamaized.net",
+      "heads-ak-spotify-com.akamaized.net",
+      "heads4-ak-spotify-com.akamaized.net",
+      "spotify.map.fastly.net",
+      "spotify.map.fastlylb.net",
+      "spotify.com.edgesuite.net"
+    ],
+    "keywords": [],
+    "ip_cidrs": [],
+    "processes": [
+      "Spotify.exe"
+    ],
+    "ports": [],
+    "latency_test_urls": [
+      "https://open.spotify.com/robots.txt"
+    ]
+  }
+]

@@ -1,0 +1,17 @@
+<resources>
+    <style name="Theme.FLYAPP" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:navigationBarColor">@color/black</item>
+        <item name="android:statusBarColor">@color/black</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#77F2DB</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="colorPrimary">#77F2DB</item>
+        <item name="colorOnPrimary">#071B19</item>
+        <item name="colorSecondary">#89AFFF</item>
+        <item name="colorSurface">#15171C</item>
+        <item name="colorOnSurface">#F6F7FC</item>
+        <item name="colorSurfaceContainerHigh">#1E2026</item>
+    </style>
+</resources>
