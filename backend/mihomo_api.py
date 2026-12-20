@@ -9,6 +9,13 @@ class MihomoApiError(RuntimeError):
 def _not_found(err):
     return getattr(err, "status", None) == 404
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward the local controller token to a redirected URL."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class MihomoApi:
     def __init__(self, port=19090, secret=""):
         self.base = f"http://127.0.0.1:{int(port)}"
@@ -17,9 +24,9 @@ class MihomoApi:
         self._provider_ok = False
         self._provider_at = 0.0
         self._provider_lock = threading.Lock()
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
-    def _request(self, method, path, data=None, timeout=8):
+    def open_response(self, method, path, data=None, timeout=8):
         body = None
         headers = {}
         if self.secret:
@@ -28,8 +35,11 @@ class MihomoApi:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self.base + path, data=body, headers=headers, method=method)
+        return self._opener.open(req, timeout=timeout)
+
+    def _request(self, method, path, data=None, timeout=8):
         try:
-            with self._opener.open(req, timeout=timeout) as resp:
+            with self.open_response(method, path, data, timeout) as resp:
                 raw = resp.read()
                 return None if not raw else json.loads(raw.decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as e:

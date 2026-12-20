@@ -5,10 +5,12 @@ core/ and runtime/ are user/runtime state and are never replaced by an app
 update.
 """
 from __future__ import annotations
-import ctypes, hashlib, io, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, urllib.request, webbrowser, zipfile
+import ctypes, hashlib, io, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, webbrowser, zipfile
 from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import ttk
+
+from backend.instance_lock import SingleInstance
 
 OWNER = "etg227"
 REPO = "FLY"
@@ -43,32 +45,13 @@ OBSOLETE = [
     "optional/wnacg.json","optional/gdmusic.json","optional/annas.json",
 ]
 
-class _LauncherMutex:
+class _LauncherMutex(SingleInstance):
     def __init__(self, name=r"Local\FLY-etg227-launcher"):
-        self.name=name; self.handle=None; self.owned=False
+        super().__init__(name)
+
     def acquire(self):
-        if os.name!="nt":
-            self.owned=True; return True
-        k=ctypes.windll.kernel32
-        k.CreateMutexW.restype=ctypes.c_void_p
-        h=k.CreateMutexW(None,True,self.name)
-        err=int(k.GetLastError())
-        if not h:
-            # API failure is not the same thing as "another launcher exists".
-            # In particular an invalid named-object path used to land here and
-            # was misleadingly reported as an already-running instance.
-            raise OSError(err, ctypes.FormatError(err) or "CreateMutexW failed")
-        if err==183:
-            k.CloseHandle(h); return False
-        self.handle=h; self.owned=True; return True
-    def close(self):
-        if self.handle and os.name=="nt":
-            try:
-                if self.owned:ctypes.windll.kernel32.ReleaseMutex(self.handle)
-            except Exception:pass
-            try:ctypes.windll.kernel32.CloseHandle(self.handle)
-            except Exception:pass
-        self.handle=None; self.owned=False
+        return super().acquire(wait_ms=None)
+
 
 def app_dir() -> Path:
     if getattr(sys, "frozen", False):

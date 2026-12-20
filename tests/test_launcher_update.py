@@ -29,6 +29,12 @@ class LauncherTests(unittest.TestCase):
         self.ui=UI()
     def tearDown(self):shutil.rmtree(self.td,ignore_errors=True)
 
+    def test_transient_file_lock_retries_with_backoff(self):
+        with mock.patch.object(launcher.os, "replace", side_effect=[PermissionError(), PermissionError(), None]), \
+             mock.patch.object(launcher.time, "sleep") as sleep:
+            launcher._replace_retry("source", "dest")
+        self.assertEqual(sleep.call_args_list, [mock.call(0.02), mock.call(0.04)])
+
     def test_checksum_selects_matching_filename_not_first_hash(self):
         right="b"*64
         blob=(f"{'a'*64}  other.zip\n{right}  FLY-update.zip\n").encode()

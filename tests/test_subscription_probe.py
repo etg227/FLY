@@ -52,7 +52,7 @@ class UserInfoTests(unittest.TestCase):
         self.assertEqual(info,{"download":123})
     def test_millisecond_expire_is_normalized(self):
         text=sub.describe_userinfo({"expire":1735689600000})
-        self.assertIn("2025",text)
+        self.assertIn(time.strftime("%Y-%m-%d", time.localtime(1735689600)), text)
     def test_absurd_expire_never_raises(self):
         text=sub.describe_userinfo({"expire":10**100})
         self.assertIsInstance(text,str)

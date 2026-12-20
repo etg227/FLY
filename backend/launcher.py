@@ -26,5 +26,7 @@ def log_hints(paths, profile_ids, log, profiles=None):
             log(f"[READY] {name}：在浏览器打开 {url}")
         elif mode == "browser":
             log(f"[READY] {name}：域名分流已生效。")
+        elif url:
+            log(f"[READY] {name}：TUN 分流已生效，可启动客户端或打开 {url}")
         else:
-            log(f"[READY] {name}：TUN/进程分流已生效，自行启动游戏即可。")
+            log(f"[READY] {name}：TUN/进程分流已生效，自行启动应用即可。")

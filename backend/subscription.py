@@ -1,7 +1,7 @@
 """Subscription reachability and quota parsing."""
 from __future__ import annotations
 import base64, hashlib, math, threading, time, urllib.error, urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 _PROBE_TTL = 45.0
 _probe_cache = {}
@@ -144,7 +144,7 @@ def _valid_provider_cache(path):
     except (OSError, ValueError):
         return False
 
-def select_usable_subscriptions(urls, provider_dir, log=lambda m: None, timeout=8):
+def select_usable_subscriptions(urls, provider_dir, log=lambda m: None, timeout=8, cancel_event=None):
     clean, seen = [], set()
     for u in urls:
         s = str(u).strip()
@@ -153,14 +153,23 @@ def select_usable_subscriptions(urls, provider_dir, log=lambda m: None, timeout=
     if not clean:
         return []
     results = {}
-    with ThreadPoolExecutor(max_workers=min(4, len(clean))) as pool:
+    pool = ThreadPoolExecutor(max_workers=min(4, len(clean)))
+    try:
         futs = {pool.submit(check_subscription, u, timeout): u for u in clean}
+        if cancel_event is not None:
+            pending = set(futs)
+            while pending:
+                if cancel_event.is_set():
+                    raise RuntimeError("订阅探测已取消。")
+                _, pending = wait(pending, timeout=0.1)
         for f, u in futs.items():
             try:
                 ok, _info, reason = f.result()
             except Exception as e:
                 ok, reason = False, _describe_error(e)
             results[u] = (ok, reason)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
     usable, failures = [], []
     for i, u in enumerate(clean, 1):
