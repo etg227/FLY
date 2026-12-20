@@ -1,8 +1,10 @@
 """Build the Windows standalone launcher and both compatible release archives."""
+
 from __future__ import annotations
 
 import ast
 import hashlib
+from importlib import metadata
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,11 @@ def _download_core(dst: Path) -> None:
 def runtime_id(root: Path) -> str:
     """Only reuse an exe with the same bootstrap, core pin and frozen dependencies."""
     digest = hashlib.sha256()
+    try:
+        builder = metadata.version("pyinstaller")
+    except metadata.PackageNotFoundError:  # Source-only packer tests
+        builder = "source"
+    digest.update(f"{sys.version_info[:3]}:{builder}".encode())
     for name in ("launcher.py", "backend/instance_lock.py", "scripts/build_launcher.py"):
         digest.update((root / name).read_text(encoding="utf-8-sig").encode())
     imports = set()
@@ -58,11 +65,16 @@ def _prepare_payload(dst: Path) -> str:
         if name not in (MANIFEST, PENDING):
             shutil.copy2(ROOT / name, dst / name)
     for name in MANAGED_DIRS:
-        shutil.copytree(ROOT / name, dst / name,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+        shutil.copytree(
+            ROOT / name, dst / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+        )
     runtime = runtime_id(dst)
-    manifest = {"schema": 1, "managed_dirs": MANAGED_DIRS, "managed_root": MANAGED_ROOT,
-                "runtime_id": runtime}
+    manifest = {
+        "schema": 1,
+        "managed_dirs": MANAGED_DIRS,
+        "managed_root": MANAGED_ROOT,
+        "runtime_id": runtime,
+    }
     (dst / MANIFEST).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return runtime
 
@@ -92,13 +104,23 @@ def main() -> int:
         runtime = _prepare_payload(payload)
         _download_core(payload / "core" / CORE_ARCHIVE_FILENAME)
         cmd = [
-            sys.executable, "-m", "PyInstaller",
-            "--noconfirm", "--clean", "--onefile", "--noconsole",
-            "--name", "launcher",
-            "--paths", str(ROOT),
-            "--hidden-import", "main",
-            "--collect-submodules", "backend",
-            "--add-data", f"{payload};bootstrap",
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--clean",
+            "--onefile",
+            "--noconsole",
+            "--name",
+            "launcher",
+            "--paths",
+            str(ROOT),
+            "--hidden-import",
+            "main",
+            "--collect-submodules",
+            "backend",
+            "--add-data",
+            f"{payload};bootstrap",
             str(ROOT / "launcher.py"),
         ]
         subprocess.check_call(cmd, cwd=str(ROOT))

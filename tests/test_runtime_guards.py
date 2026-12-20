@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import threading
 import unittest
 from unittest import mock
@@ -42,8 +44,10 @@ class WindowsGuards(unittest.TestCase):
         self.api.ReleaseMutex.assert_not_called()
 
     def test_uac_and_file_errors_use_captured_error_only(self):
-        with mock.patch.object(instance_lock.ctypes, "WinDLL", create=True, return_value=self.api), \
-             mock.patch.object(instance_lock.ctypes, "get_last_error", side_effect=[1223, 32]):
+        with (
+            mock.patch.object(instance_lock.ctypes, "WinDLL", create=True, return_value=self.api),
+            mock.patch.object(instance_lock.ctypes, "get_last_error", side_effect=[1223, 32]),
+        ):
             self.api.ShellExecuteExW.return_value = False
             self.api.CreateFileW.return_value = None
             win = elevated_launch._real_backend()
@@ -56,9 +60,13 @@ class WindowsGuards(unittest.TestCase):
         core = CoreManager(Paths(Path(".")), log)
         self.api.CreateJobObjectW.return_value = self.handle
         self.api.AssignProcessToJobObject.return_value = False
-        with mock.patch.object(core_manager, "os", name="nt") as system, \
-             mock.patch.object(core_manager, "_job_api", return_value=self.api), \
-             mock.patch.object(core_manager.ctypes, "WinError", return_value=OSError(5, "denied"), create=True):
+        with (
+            mock.patch.object(core_manager, "os", name="nt") as system,
+            mock.patch.object(core_manager, "_job_api", return_value=self.api),
+            mock.patch.object(
+                core_manager.ctypes, "WinError", return_value=OSError(5, "denied"), create=True
+            ),
+        ):
             system.name = "nt"
             core._assign_job(mock.Mock(_handle=self.handle + 1))
         self.api.CloseHandle.assert_called_once_with(self.handle)
@@ -73,9 +81,23 @@ class WindowsGuards(unittest.TestCase):
         self.assertFalse(core._stream_stop.is_set())
 
 
-
 @unittest.skipUnless(os.name == "nt", "native Windows file lock")
 class NativeWindowsTests(unittest.TestCase):
+    def test_job_closes_a_real_child_process(self):
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as child:
+            log = mock.Mock()
+            core = CoreManager(Paths(Path(".")), log)
+            try:
+                core._assign_job(child)
+                self.assertIsNotNone(core._job, log.call_args)
+                self.assertIsNone(child.poll())
+                core._close_job()
+                child.wait(timeout=5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                core._close_job()
+
     def test_native_missing_file_reports_current_error(self):
         win = elevated_launch._real_backend()
         with tempfile.TemporaryDirectory() as tmp:

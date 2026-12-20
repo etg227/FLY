@@ -1,4 +1,5 @@
 """No real proxy, processes, or network. Events control all race windows."""
+
 import queue
 import shutil
 import tempfile
@@ -31,7 +32,9 @@ class SessionTests(unittest.TestCase):
             self.running.set()
 
     def start(self, selected=("one",), tun=False):
-        self.worker = threading.Thread(target=self.session.run, args=(self.profiles, selected, tun, tun), daemon=True)
+        self.worker = threading.Thread(
+            target=self.session.run, args=(self.profiles, selected, tun, tun), daemon=True
+        )
         self.worker.start()
         self.addCleanup(self.worker.join, 2)
         self.addCleanup(self.session.stop)
@@ -44,10 +47,12 @@ class SessionTests(unittest.TestCase):
 
     def test_cancel_mid_selection_skips_proxy_and_old_success(self):
         entered = threading.Event()
+
         def select(*args, **kwargs):
             entered.set()
             self.session.cancel.wait(2)
             return "Tokyo", 42
+
         self.selector.auto_select.side_effect = select
         self.start()
         self.assertTrue(entered.wait(2))
@@ -104,10 +109,12 @@ class SessionTests(unittest.TestCase):
         self.assertIn("节点不可用", self.events[-1][1])
 
     def test_custom_probe_cannot_become_required(self):
-        required, optional = latency_targets([
-            {"source": "custom", "latency_test_urls": ["https://mine/", "https://one.jp/"]},
-            self.profiles["one"],
-        ])
+        required, optional = latency_targets(
+            [
+                {"source": "custom", "latency_test_urls": ["https://mine/", "https://one.jp/"]},
+                self.profiles["one"],
+            ]
+        )
         self.assertEqual(required, ["https://one.jp/"])
         self.assertEqual(optional, ["https://mine/"])
 
@@ -167,8 +174,12 @@ class UiLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = Paths(Path(tmp))
             shutil.copytree(main.PATHS.rules, paths.rules)
-            with mock.patch.object(main, "PATHS", paths), mock.patch.object(main.win_tray, "available", return_value=False), \
-                 mock.patch.object(main.FlyApp, "refresh_status"), mock.patch.object(main.CoreManager, "cleanup_orphans"):
+            with (
+                mock.patch.object(main, "PATHS", paths),
+                mock.patch.object(main.win_tray, "available", return_value=False),
+                mock.patch.object(main.FlyApp, "refresh_status"),
+                mock.patch.object(main.CoreManager, "cleanup_orphans"),
+            ):
                 app = main.FlyApp(root)
                 self.assertFalse(app.profile_vars["spotify"].get())
                 app.profile_vars["spotify"].set(True)

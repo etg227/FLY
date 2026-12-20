@@ -1,4 +1,5 @@
 """Exercise the production packer and updater without building a real Windows exe."""
+
 import hashlib
 import io
 import json
@@ -65,7 +66,9 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 names = zf.namelist()
-                self.assertFalse(any(n.startswith(("private/", "runtime/", "core/")) or "__pycache__" in n for n in names))
+                self.assertFalse(
+                    any(n.startswith(("private/", "runtime/", "core/")) or "__pycache__" in n for n in names)
+                )
                 self.assertIn("rules/spotify.json", names)
                 self.assertIn("backend/routing_session.py", names)
                 self.assertEqual("launcher.exe.new" in names, filename == launcher.UPDATE_ASSET)
@@ -85,6 +88,7 @@ class PackageTests(unittest.TestCase):
 
     def test_rule_change_reuses_runtime_but_new_import_and_launcher_change_do_not(self):
         import shutil
+
         payload = self.root / "copy"
         shutil.copytree(self.payload, payload)
         (payload / "rules" / "extra.json").write_text("{}")
@@ -101,9 +105,11 @@ class PackageTests(unittest.TestCase):
         self.assertFalse((self.root / "VERSION").exists())
 
     def test_strict_verification_rejects_before_extraction(self):
-        with mock.patch.dict(os.environ, {"FLY_ATTEST_GH": str(self.exe)}), \
-             mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=1)) as run, \
-             mock.patch.object(launcher, "_transactional_install") as install:
+        with (
+            mock.patch.dict(os.environ, {"FLY_ATTEST_GH": str(self.exe)}),
+            mock.patch.object(launcher.subprocess, "run", return_value=mock.Mock(returncode=1)) as run,
+            mock.patch.object(launcher, "_transactional_install") as install,
+        ):
             with self.assertRaisesRegex(RuntimeError, "签名验证失败"):
                 self.apply()
             args = run.call_args.args[0]

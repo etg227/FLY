@@ -6,7 +6,7 @@ from pathlib import Path
 from .config import Paths, load_app_settings
 from .core_installer import (
     VALID, MISSING, REPAIRABLE, INVALID, TRANSIENT,
-    CoreInspection, core_archive_path, inspect_core,
+    core_archive_path, inspect_core,
 )
 from .mihomo_config import build_runtime_config, redact_runtime_config
 from .core_log_stream import start_stream

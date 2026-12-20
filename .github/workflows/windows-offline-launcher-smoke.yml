@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "launcher.py"
+      - "rules/spotify.json"
+      - "backend/mihomo_config.py"
       - "scripts/build_launcher.py"
       - ".github/workflows/windows-offline-launcher-smoke.yml"
   workflow_dispatch:
@@ -127,3 +129,24 @@ jobs:
               ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
           }
+
+      - name: Validate packaged Spotify rules with the verified Mihomo binary
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:RUNNER_TEMP "fly-offline-first-run")
+          @'
+          from pathlib import Path
+          from backend.config import Paths, ensure_private_files
+          from backend.core_manager import CoreManager
+          from backend.mihomo_config import build_runtime_config
+
+          paths = Paths(Path.cwd())
+          ensure_private_files(paths)
+          paths.nodes_yaml.write_text("proxies:\n  - {name: Tokyo-Test, type: direct}\n", encoding="utf-8")
+          core = CoreManager(paths, print)
+          for ids in (["spotify"], ["spotify", "discord", "youtube"]):
+              home, cfg, _ = build_runtime_config(paths, ids)
+              core.validate(home, cfg, force_verify=True)
+              print("Mihomo accepted", ids)
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Mihomo validation failed." }

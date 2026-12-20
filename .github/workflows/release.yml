@@ -8,13 +8,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  release:
+  test:
     if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,43 +28,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Compile Python sources
-        shell: pwsh
-        run: |
-          python -m compileall -q main.py launcher.py backend tests
-
-      - name: Run regression tests
-        shell: pwsh
-        run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
-
-      - name: Repeat critical robustness tests
-        shell: pwsh
-        run: |
-          $patterns = @(
-            "test_robustness_fuzz.py",
-            "test_core_integrity.py",
-            "test_core_elevated_flow.py",
-            "test_core_lifecycle.py",
-            "test_core_log_stream.py",
-            "test_core_ownership.py",
-            "test_elevated_launch.py",
-            "test_launcher_mutex.py",
-            "test_launcher_bootstrap.py",
-            "test_self_update.py",
-            "test_provider_index.py",
-            "test_subscription_probe.py",
-            "test_system_proxy.py",
-            "test_selector_safety.py"
-          )
-          1..3 | ForEach-Object {
-            Write-Host "Release robustness pass $_ / 3"
-            foreach ($pattern in $patterns) {
-              python -m unittest discover -s tests -p $pattern -v
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
 
       - name: Build standalone launcher.exe
         shell: pwsh
@@ -69,6 +38,7 @@ jobs:
       - name: Sign build provenance
         uses: actions/attest@v4
         with:
+          create-storage-record: false
           subject-path: |
             dist/launcher.exe
             dist/FLY-update.zip

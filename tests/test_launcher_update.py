@@ -114,7 +114,6 @@ class LauncherTests(unittest.TestCase):
         (self.td/"main.py").write_text("old main",encoding="utf-8")
         (self.td/"VERSION").write_text("0.8.10",encoding="utf-8")
         real_copy=launcher._atomic_file_copy
-        real_restore=launcher._restore_snapshot
         def fail_version(src,dst):
             if dst.name=="VERSION": raise OSError("disk full")
             return real_copy(src,dst)
@@ -133,6 +132,23 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual((self.td/"main.py").read_text(),"old main")
         self.assertEqual((self.td/"VERSION").read_text(),"0.8.10")
         self.assertFalse(txn.exists())
+
+    def test_recovery_rejects_unknown_paths_and_missing_backups(self):
+        txn = self.td / "runtime" / launcher.TXN_NAME
+        txn.mkdir()
+        marker = self.td / "private" / "settings"
+        marker.parent.mkdir()
+        marker.write_text("keep")
+        state = {"state": "committing", "manifest": {"managed_dirs": ["backend"], "managed_root": []}}
+        journal = txn / "journal.json"
+        journal.write_text(json.dumps(state))
+        self.assertFalse(launcher.recover_interrupted_update(self.td, self.ui))
+        (txn / "backup").mkdir()
+        state["manifest"]["managed_dirs"] = ["private"]
+        journal.write_text(json.dumps(state))
+        self.assertFalse(launcher.recover_interrupted_update(self.td, self.ui))
+        self.assertEqual(marker.read_text(), "keep")
+        self.assertTrue(journal.exists())
 
     def test_recovery_rolls_back_interrupted_transaction(self):
         (self.td/"backend").mkdir()

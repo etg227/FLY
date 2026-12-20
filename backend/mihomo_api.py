@@ -250,7 +250,7 @@ class JapanNodeSelector:
             self._check_cancelled()
             try:
                 delays.append(self.api.delay(node, url, self.timeout_ms))
-            except MihomoApiError as e:
+            except MihomoApiError:
                 if self._cancelled():
                     raise
                 missed.append(url)

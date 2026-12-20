@@ -1,5 +1,5 @@
 """UI memory settings, generated icon format and the Windows tray icon."""
-import shutil, struct, sys, tempfile, threading, time, unittest
+import shutil, struct, sys, tempfile, threading, unittest
 from pathlib import Path
 
 from backend.config import Paths, ensure_private_files, load_app_settings, save_json, update_app_settings

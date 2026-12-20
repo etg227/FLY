@@ -1,4 +1,5 @@
 """One acceleration run. Only its owner thread starts/stops the core and proxy."""
+
 from __future__ import annotations
 
 import threading
@@ -47,10 +48,15 @@ class RoutingSession:
     def _make_selector(self, settings, selected):
         required, optional = latency_targets(selected)
         return JapanNodeSelector(
-            MihomoApi(settings["controller_port"], settings["api_secret"]), self.log,
-            keywords=settings["jp_keywords"], required_urls=required, optional_urls=optional,
-            timeout_ms=settings["latency_timeout_ms"], light_url=settings["latency_test_url"],
-            cancel_event=self.cancel, total_timeout_s=35,
+            MihomoApi(settings["controller_port"], settings["api_secret"]),
+            self.log,
+            keywords=settings["jp_keywords"],
+            required_urls=required,
+            optional_urls=optional,
+            timeout_ms=settings["latency_timeout_ms"],
+            light_url=settings["latency_test_url"],
+            cancel_event=self.cancel,
+            total_timeout_s=35,
         )
 
     def run(self, profiles, selected, tun, elevate):
@@ -70,7 +76,9 @@ class RoutingSession:
             settings = load_app_settings(self.paths)
             selector = self._make_selector(settings, [profiles[pid] for pid in selected])
             node = selector.auto_select(
-                "FLY-JP", wait_s=20, preferred=settings.get("last_node") or None,
+                "FLY-JP",
+                wait_s=20,
+                preferred=settings.get("last_node") or None,
                 sticky_max_delay_ms=settings["sticky_max_delay_ms"],
             )
             if self.cancel.is_set():
@@ -160,7 +168,8 @@ class RoutingSession:
                 failures = 0
                 try:
                     node = self.selector.auto_select(
-                        "FLY-JP", wait_s=10, exclude={current} if current else set())
+                        "FLY-JP", wait_s=10, exclude={current} if current else set()
+                    )
                     self._publish_node(*node)
                 except Exception as exc:
                     if self.cancel.is_set():

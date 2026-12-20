@@ -1,5 +1,5 @@
 """Pinned Mihomo archive trust-chain and verification robustness tests."""
-import hashlib, io, json, tempfile, threading, time, unittest, zipfile
+import hashlib, io, tempfile, threading, time, unittest, zipfile
 from pathlib import Path
 from unittest import mock
 

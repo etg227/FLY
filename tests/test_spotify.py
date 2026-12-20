@@ -1,4 +1,5 @@
 """Check the shipped Spotify profile through FLY's production rule generator."""
+
 from pathlib import Path
 import shutil
 import tempfile
@@ -36,8 +37,14 @@ class SpotifyTests(unittest.TestCase):
         self.assertIn("PROCESS-NAME,Spotify.exe,FLY-JP", cfg)
         for host in ("spotify.com", "scdn.co", "spotifycdn.com", "audio-ak-spotify-com.akamaized.net"):
             self.assertIn(f"DOMAIN-SUFFIX,{host},FLY-JP", cfg)
-        for rule in ("DOMAIN-KEYWORD,", "DOMAIN-SUFFIX,akamaized.net,", "DOMAIN-SUFFIX,fastly.net,",
-                     "DST-PORT,443,FLY-JP", "PROCESS-NAME,chrome.exe", "IN-PORT,"):
+        for rule in (
+            "DOMAIN-KEYWORD,",
+            "DOMAIN-SUFFIX,akamaized.net,",
+            "DOMAIN-SUFFIX,fastly.net,",
+            "DST-PORT,443,FLY-JP",
+            "PROCESS-NAME,chrome.exe",
+            "IN-PORT,",
+        ):
             self.assertNotIn(rule, cfg)
         self.assertLess(cfg.index("192.168.0.0/16,DIRECT"), cfg.index("Spotify.exe"))
         self.assertTrue(cfg.rstrip().endswith("- MATCH,DIRECT"))

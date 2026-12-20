@@ -216,6 +216,14 @@ def _read_manifest(top: Path):
         raise RuntimeError(f"更新清单损坏：{e}") from e
     if not isinstance(data, dict) or data.get("schema") != 1:
         raise RuntimeError("更新清单 schema 无效，已拒绝更新。")
+    _validate_managed_paths(data)
+    # Updates replace the full trusted set, including obsolete files.
+    return {"managed_dirs": list(MANAGED_DIRS), "managed_root": list(MANAGED_ROOT)}
+
+
+def _validate_managed_paths(data):
+    if not isinstance(data, dict):
+        raise RuntimeError("更新清单格式无效。")
     dirs_value = data.get("managed_dirs", [])
     roots_value = data.get("managed_root", [])
     if not isinstance(dirs_value, list) or not isinstance(roots_value, list):
@@ -228,11 +236,6 @@ def _read_manifest(top: Path):
     unknown_roots = requested_roots - set(MANAGED_ROOT)
     if unknown_dirs or unknown_roots:
         raise RuntimeError("更新清单包含未授权路径，已拒绝更新。")
-    # The trusted managed set is fixed by the launcher, not by the incoming
-    # package. If a future release removes a managed root file/directory, the
-    # old copy must disappear instead of surviving forever.
-    return {"managed_dirs": list(MANAGED_DIRS),
-            "managed_root": list(MANAGED_ROOT)}
 
 def _copy_path(src: Path, dst: Path):
     if src.is_dir():
@@ -305,7 +308,12 @@ def recover_interrupted_update(root: Path, ui=None):
         data = json.loads(journal.read_text(encoding="utf-8-sig"))
         manifest = data.get("manifest") or {"managed_dirs":list(MANAGED_DIRS),"managed_root":list(MANAGED_ROOT)}
         backup = txn / "backup"
-        if data.get("state") == "committing" and backup.exists():
+        if data.get("state") not in ("committing", "complete"):
+            raise RuntimeError("更新事务状态无法识别。")
+        if data["state"] == "committing":
+            _validate_managed_paths(manifest)
+            if not backup.is_dir():
+                raise RuntimeError("更新备份缺失。")
             if ui: ui.log("检测到上次更新中断，正在回滚到更新前版本...")
             _restore_snapshot(root, backup, manifest)
         shutil.rmtree(txn, ignore_errors=True)
@@ -326,8 +334,7 @@ def _transactional_install(top: Path, root: Path, ui):
     txn.mkdir(parents=True, exist_ok=True)
     _snapshot(root, backup, manifest)
     journal = txn / "journal.json"
-    journal.write_text(json.dumps({"state":"committing","manifest":manifest},
-                                  ensure_ascii=False, indent=2), encoding="utf-8")
+    _atomic_bytes(journal, json.dumps({"state": "committing", "manifest": manifest}).encode())
     try:
         # Replace managed directories wholesale so upstream-deleted modules
         # cannot survive indefinitely on user machines.
@@ -343,8 +350,7 @@ def _transactional_install(top: Path, root: Path, ui):
                 _remove_path(dst)
         # VERSION is the commit marker and is written last.
         _atomic_file_copy(top/"VERSION", root/"VERSION")
-        journal.write_text(json.dumps({"state":"complete","manifest":manifest}),
-                           encoding="utf-8")
+        _atomic_bytes(journal, json.dumps({"state": "complete", "manifest": manifest}).encode())
         shutil.rmtree(txn, ignore_errors=True)
     except BaseException as update_error:
         try:

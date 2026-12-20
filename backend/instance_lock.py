@@ -1,4 +1,5 @@
 """Named Windows mutexes shared by the standalone launcher and the GUI."""
+
 from __future__ import annotations
 
 import ctypes
