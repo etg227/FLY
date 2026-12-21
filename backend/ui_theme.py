@@ -7,9 +7,9 @@ from tkinter import ttk, font as tkfont
 
 # ---- 配色 ---------------------------------------------------------------
 C = {
-    "bg": "#F4F7FB", "card": "#FFFFFF", "card_alt": "#EFF4FA", "border": "#DDE5F0",
-    "text": "#152741", "subtext": "#455975", "muted": "#60738E",
-    "accent": "#285BEB", "accent_hi": "#164CD9", "accent_lo": "#143EB2",
+    "bg": "#F5F7FB", "card": "#FFFFFF", "card_alt": "#EFF4FA", "border": "#DDE5F0",
+    "text": "#172339", "subtext": "#455975", "muted": "#60738E",
+    "accent": "#2469D8", "accent_hi": "#175BC3", "accent_lo": "#134EA3",
     "accent_bg": "#E9F0FF", "accent2": "#0D9D92", "ink": "#FFFFFF",
     "nav": "#FFFFFF", "nav_hi": "#F1F5FD", "nav_sel": "#DBE7FF",
     "nav_text": "#4C5D78", "nav_text_sel": "#174ECE",
@@ -103,10 +103,12 @@ def style_toplevel(win):
 
 def rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
     r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
-    pts = [x1+r, y1, x2-r, y1, x2-r, y1, x2, y1, x2, y1+r, x2, y1+r,
-           x2, y2-r, x2, y2-r, x2, y2, x2-r, y2, x2-r, y2,
-           x1+r, y2, x1+r, y2, x1, y2, x1, y2-r, x1, y2-r,
-           x1, y1+r, x1, y1+r, x1, y1, x1+r, y1]
+    # Tk uses the midpoints of adjacent control points as spline endpoints.
+    # Place the control points twice the radius from each corner.
+    edge = min(2*r, (x2-x1)/2, (y2-y1)/2)
+    pts = [x1+edge, y1, x2-edge, y1, x2, y1, x2, y1+edge,
+           x2, y2-edge, x2, y2, x2-edge, y2, x1+edge, y2,
+           x1, y2, x1, y2-edge, x1, y1+edge, x1, y1]
     return canvas.create_polygon(pts, smooth=True, splinesteps=12, **kw)
 
 
@@ -419,67 +421,6 @@ class RoundButton(tk.Canvas):
         return super().cget(key)
 
 
-# ---- 状态胶囊 -----------------------------------------------------------
-
-def status_color(text):
-    t = text or ""
-    if "加速中" in t or "分流运行中" in t:
-        return C["ok"]
-    if any(k in t for k in ("异常", "不可用", "失败", "需要修复")):
-        return C["err"]
-    if any(k in t for k in ("启动", "检测", "中...", "等待", "校验", "暂时", "正在重试")):
-        return C["warn"]
-    return C["idle"]
-
-
-def paper_plane(cv, x, y, scale=1.):
-    """Folded paper mark, drawn at the display scale."""
-    for color, points in (
-        ("#163795", (12, 20, 13, 33, 22, 25, 35, 3)),
-        ("#5D9BFF", (0, 15, 37, 0, 12, 20)),
-        ("#2456E5", (15, 22, 37, 0, 30, 36)),
-        ("#BBDEFF", (15, 22, 37, 0, 20, 23)),
-    ):
-        cv.create_polygon(*(n * scale + (x if i % 2 == 0 else y) for i, n in enumerate(points)),
-                          fill=color, outline="")
-
-
-class NavItem(tk.Canvas):
-    """Top navigation with a persistent current-page marker."""
-
-    def __init__(self, master, text, command):
-        super().__init__(master, bg=C["nav"], width=92 if len(text) > 2 else 70,
-                         height=68, bd=0, highlightthickness=0, takefocus=True, cursor="hand2")
-        self.text = text
-        self.selected = self.hover = False
-        for event in ("<Button-1>", "<space>", "<Return>"):
-            self.bind(event, lambda _: command())
-        self.bind("<Enter>", lambda _: self._paint(True))
-        self.bind("<Leave>", lambda _: self._paint(False))
-        for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
-            self.bind(event, lambda _: self._paint(self.hover))
-
-    def set_selected(self, value):
-        self.selected = value
-        self._paint(self.hover)
-
-    def _paint(self, hover):
-        self.hover = hover
-        self.delete("all")
-        w, h = self.winfo_width(), self.winfo_height()
-        if w < 5:
-            return
-        if hover or self.focus_get() is self:
-            rounded_rect(self, 5, 14, w - 5, h - 14, 9, fill=C["nav_hi"],
-                         outline=C["accent"] if self.focus_get() is self else "")
-        self.create_text(w / 2, h / 2, text=self.text,
-                         fill=C["nav_text_sel"] if self.selected else C["nav_text"],
-                         font=FONTS["ui_b" if self.selected else "ui"])
-        if self.selected:
-            self.create_line(w / 2 - 15, h - 2, w / 2 + 15, h - 2,
-                             width=3, fill=C["accent"], capstyle="round")
-
-
 class SwitchRow(tk.Frame):
     """开关 + 文字，替代原生复选框；兼容 .configure(text=...)。"""
 
@@ -733,10 +674,10 @@ class SpeedChart(tk.Frame):
         head = tk.Frame(self, bg=bg); head.pack(fill="x")
         dot = lambda: tk.Canvas(head, width=10, height=10, bg=bg, highlightthickness=0)
         d1 = dot(); d1.create_oval(1, 1, 9, 9, fill=C["accent"], outline=""); d1.pack(side="left")
-        self.down = CountLabel(head, lambda v: "下载  " + fmt_speed(v), font=FONTS["value"], bg=bg, fg=C["text"])
+        self.down = CountLabel(head, lambda v: "下载  " + fmt_speed(v), font=FONTS["h3"], bg=bg, fg=C["text"])
         self.down.pack(side="left", padx=(6, 18))
         d2 = dot(); d2.create_oval(1, 1, 9, 9, fill=C["accent2"], outline=""); d2.pack(side="left")
-        self.up = CountLabel(head, lambda v: "上传  " + fmt_speed(v), font=FONTS["value"], bg=bg, fg=C["text"])
+        self.up = CountLabel(head, lambda v: "上传  " + fmt_speed(v), font=FONTS["h3"], bg=bg, fg=C["text"])
         self.up.pack(side="left", padx=(6, 0))
         self.cv = tk.Canvas(self, height=height, bg=bg, highlightthickness=0, bd=0)
         self.cv.pack(fill="both", expand=True, pady=(14, 0))
@@ -886,7 +827,7 @@ class StatTile(tk.Frame):
         super().__init__(master, bg=bg)
         self.fmt = fmt_bytes
         tk.Label(self, text=title, font=FONTS["small"], bg=bg, fg=C["subtext"], anchor="w").pack(fill="x")
-        self.main = CountLabel(self, fmt_bytes, font=FONTS["value"], bg=bg, fg=C["text"], anchor="w")
+        self.main = CountLabel(self, fmt_bytes, font=FONTS["h3"], bg=bg, fg=C["text"], anchor="w")
         self.main.pack(fill="x", pady=(2, 0))
         self.sub = CountLabel(self, lambda v: "直连 " + fmt_bytes(v), font=FONTS["small"], bg=bg,
                               fg=C["muted"], anchor="w")

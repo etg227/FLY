@@ -1,6 +1,6 @@
 from __future__ import annotations
 import argparse, os, queue, re, sys, threading, time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -15,7 +15,7 @@ from backend.core_installer import (
     install_core as download_core,
 )
 from backend.core_manager import CoreManager
-from backend.dialogs import SettingsWindow, CustomSitesWindow
+from backend.dialogs import SettingsPanel, CustomSitesWindow
 from backend.routing_session import RoutingSession, spotify_routes
 from backend.selective import SelectivePlan, available
 from backend.instance_lock import SingleInstance
@@ -28,11 +28,11 @@ from backend import win_tray
 from backend.system_proxy import SystemProxy
 from backend.self_update import schedule_launcher_replace
 from backend.windows_admin import is_admin
-from backend.connection_banner import ConnectionBanner
+from backend.desktop import ActionButton, ConnectionView, Dock, RuleSearch, RuleStack, Tool
 from backend.rule_tile import ProfileTile
 from backend.ui_theme import (
-    C, FONTS, ICONS, Card, MiniBars, NavItem, QuotaBars, RoundButton, SpeedChart,
-    StatTile, SwitchRow, ToastHost, apply_theme, autohide, paper_plane, slide_in, stop_anim,
+    C, FONTS, ICONS, Card, MiniBars, QuotaBars, RoundButton, SpeedChart,
+    StatTile, SwitchRow, ToastHost, apply_theme, autohide, slide_in, stop_anim,
     toast,
 )
 
@@ -45,8 +45,7 @@ class FlyApp:
         self.root = root
         self.version = app_version(PATHS)
         self.root.title(f"FLY   ·   v{self.version}")
-        self.root.geometry("1080x760")
-        self.root.minsize(960, 700)
+        self.root.minsize(478, 660)
 
         self.logs = queue.Queue()
         self._log_lock = threading.Lock()
@@ -116,7 +115,7 @@ class FlyApp:
         self.reload_profiles(first=True)
         self.show_page(app.get("last_page", "home"), animate=False)
         self.refresh_status()
-        self.root.after(100, self.flush_logs)
+        self._log_job = self.root.after(100, self.flush_logs)
         self.root.after(25, self._dispatch)
         self._setup_tray()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close_request)
@@ -136,44 +135,122 @@ class FlyApp:
         apply_theme(self.root)
         shell = tk.Frame(self.root, bg=C["bg"]); shell.pack(fill="both", expand=True)
 
-        nav = tk.Frame(shell, bg=C["nav"], height=68)
-        nav.pack(fill="x")
-        nav.pack_propagate(False)
-        mark = tk.Canvas(nav, width=34, height=34, bg=C["nav"], highlightthickness=0, bd=0)
-        paper_plane(mark, 1, 1, .85)
-        mark.pack(side="left", padx=(30, 6))
-        tk.Label(nav, text="FLY", font=(FONTS["ui"][0], -25, "bold"),
-                 bg=C["nav"], fg=C["text"]).pack(side="left", padx=(0, 38))
-        RoundButton(nav, text="设置", icon="settings", command=self.open_settings,
-                    kind="ghost", width=86).pack(side="right", padx=(8, 24))
-        self.nav_items = {}
-        tabs = (("home", "主页"), ("profiles", "分流规则"), ("usage", "流量统计"),
-                ("log", "运行日志"), ("about", "关于"))
-        for i, (key, text) in enumerate(tabs, 1):
-            item = NavItem(nav, text, lambda k=key: self.show_page(k))
-            item.pack(side="left", padx=3)
-            self.nav_items[key] = item
-            self.root.bind(f"<Control-Key-{i}>", lambda _, k=key: self.show_page(k))
-        tk.Frame(shell, bg=C["border"], height=1).pack(fill="x")
+        self._page = None
+        self._panel = None
+        self.filter_var = tk.StringVar()
+        bar = tk.Frame(shell, bg=C["bg"], height=58)
+        bar.pack(fill="x", padx=14)
+        bar.pack_propagate(False)
+        self.home_tool = Tool(bar, "plane", "", self._go_home)
+        self.home_tool.pack(side="left", padx=(0, 6))
+        control = RuleSearch(bar, self.filter_var, self._search_enter, self._escape)
+        self.search = control.entry
+        control.pack(side="left", padx=(0, 4))
+        Tool(bar, "about", "", lambda: self.show_page("about")).pack(side="right")
+        Tool(bar, "layout", "", self._toggle_layout).pack(side="right")
+        self.refresh_tool = Tool(bar, "refresh", "", self._refresh)
+        self.refresh_tool.pack(side="right")
+        self._add_tips(bar, ("主页", "关于 FLY", "切换横竖布局", "刷新内核与订阅"))
+
         host = tk.Frame(shell, bg=C["bg"])
         host.pack(fill="both", expand=True)
-        self._page = None
-        self.pages = {key: tk.Frame(host, bg=C["bg"], padx=28, pady=24) for key in self.nav_items}
+        self.pages = {}
+        for i, key in enumerate(("home", "profiles", "usage", "log", "about", "settings"), 1):
+            self.pages[key] = tk.Frame(host, bg=C["bg"], padx=22, pady=6)
+            self.root.bind(f"<Control-Key-{i}>", lambda _, k=key: self.show_page(k))
         self._build_home(self.pages["home"])
         self._build_profiles(self.pages["profiles"])
         self._build_usage(self.pages["usage"])
         self._build_log(self.pages["log"])
         self._build_about(self.pages["about"])
-        ToastHost(self.root, right=24, bottom=28)
+        self._page_header(self.pages["settings"], "设置", "")
+        self.filter_var.trace_add("write", self._search_changed)
+        self._bind_search(self.root, self.search)
+        self.root.bind("<Control-s>", self._save_settings)
+        self.root.bind("<Escape>", self._escape)
+        self.root.bind("<Alt-Left>", self._escape)
+        self.toasts = ToastHost(self.root, right=18, bottom=100)
         self._render_usage(animate_bars=True)
+
+    def _add_tips(self, bar, labels):
+        tip = tk.Label(self.root, fg="white", bg=C["text"], font=FONTS["small"], padx=9, pady=5)
+        widgets = [w for w in bar.winfo_children() if isinstance(w, Tool)]
+        for widget, label in zip(widgets, labels):
+            def show(e, w=widget, text=label):
+                tip.configure(text=text if w != self.home_tool or self._page=="home" else "返回主页")
+                x = w.winfo_rootx() - self.root.winfo_rootx()
+                tip.place(x=min(x, self.root.winfo_width()-tip.winfo_reqwidth()-10), y=50)
+                tip.lift()
+            widget.bind("<Enter>", show, add="+")
+            for event in ("<Leave>", "<ButtonPress-1>", "<Unmap>"):
+                widget.bind(event, lambda _: tip.place_forget(), add="+")
+
+    def _refresh(self):
+        self.refresh_status()
+        self._refresh_subscription_info(force=True)
+        self.toast("已刷新节点来源，正在检查内核与订阅。")
+
+    def _toggle_layout(self):
+        win = self.root
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = (510, 760) if win.winfo_width() >= 728 else (1050, 710)
+        w, h = min(w, sw), min(h, max(660, sh-72))
+        x = max(0, min(sw-w, win.winfo_x()+(win.winfo_width()-w)//2))
+        y = max(0, min(sh-h-55, win.winfo_y()))
+        if win.state() == "zoomed":
+            win.state("normal")
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        self._schedule_ui_save()
+
+    def _bind_search(self, *widgets):
+        # Intercept before the Tk Text/Entry class bindings (Ctrl+K cuts to end of line).
+        for widget in widgets:
+            for key in ("<Control-f>", "<Control-k>"):
+                widget.bind(key, self._find_rule)
+
+    def _go_home(self):
+        if self._page == "settings":
+            self._close_settings()
+        else:
+            self.show_page("home")
+
+    def _escape(self, _=None):
+        if self.filter_var.get():
+            self.filter_var.set("")
+        else:
+            self._go_home()
+            self.root.focus_set()
+        return "break"
+
+    def _search_enter(self, _):
+        self.show_page("profiles", animate=False)
+        return "break"
+
+    def _search_changed(self, *_):
+        if self.filter_var.get():
+            self.show_page("profiles", animate=False)
+        self._draw_profiles()
 
     def show_page(self, key, animate=True):
         if key not in self.pages:
             key = "home"
         if key == self._page:
             return
+        if key == "settings" and self._panel is None:
+            self._panel = SettingsPanel(self.pages[key], PATHS, self.profiles,
+                                        self._settings_saved, self._close_settings)
+            self._panel.pack(fill="both", expand=True, pady=(0, 14))
+            self._bind_search(self._panel.sub_text, *self._panel.exe_entries.values(),
+                              *(row[0] for row in self._panel.timing_entries))
         first = self._page is None or not animate
         self._page = key
+        self._position_toasts()
+        if key != "profiles" and self.filter_var.get():
+            self.filter_var.set("")
+        self.home_tool.icon = "plane" if key == "home" else "back"
+        self.home_tool._paint(False)
+        if self.root.focus_get() != self.search or key != "profiles":
+            self.root.focus_set()
         self._schedule_ui_save()
         for k, page in self.pages.items():
             stop_anim(page, "slide")
@@ -183,14 +260,16 @@ class FlyApp:
             self.pages[key].place(x=0, y=0, relwidth=1, relheight=1)
         else:
             slide_in(self.pages[key])
-        for k, item in self.nav_items.items():
-            item.set_selected(k == key)
 
     def _page_header(self, page, title, subtitle):
-        head = tk.Frame(page, bg=C["bg"]); head.pack(fill="x", pady=(0, 14))
+        head = tk.Frame(page, bg=C["bg"])
+        head.pack(fill="x", pady=(0, 14))
         tk.Label(head, text=title, font=FONTS["h2"], bg=C["bg"], fg=C["text"]).pack(anchor="w")
-        tk.Label(head, text=subtitle, font=FONTS["ui"], bg=C["bg"], fg=C["subtext"],
-                 justify="left", wraplength=760).pack(anchor="w", pady=(4, 0))
+        if subtitle:
+            label = tk.Label(head, text=subtitle, font=FONTS["ui"], bg=C["bg"], fg=C["subtext"],
+                             anchor="w", justify="left", wraplength=400)
+            label.pack(fill="x", pady=(6, 0))
+            label.bind("<Configure>", lambda e: label.configure(wraplength=max(150, e.width-10)))
         return head
 
     @staticmethod
@@ -224,88 +303,129 @@ class FlyApp:
             self.root.bind(event, wheel, add="+")
         return canvas, body
 
+    def _position_toasts(self):
+        bottom = self.dock.winfo_reqheight() + 16 if self._page == "home" else 100
+        if self.toasts.bottom != bottom:
+            self.toasts.bottom = bottom
+            self.toasts._restack()
+
     def _build_home(self, page):
-        hero = ConnectionBanner(page, self.status_var, self.node_var, self.delay_var, self.mode_label)
-        hero.pack(fill="x")
-        self.start_btn = RoundButton(hero, text="一键加速", command=self.start_accel, kind="accent",
-                                     width=164, height=49, radius=14, font=FONTS["h3"], icon="bolt")
-        self.stop_btn = RoundButton(hero, text="停止加速", icon="stop", kind="danger",
-                                    command=self.stop_accel, width=152, height=49, radius=14)
-        self.switch_btn = RoundButton(hero, text="换节点", icon="swap", command=self.switch_node,
-                                      width=114, height=49, radius=14, busy=True)
-        self.status_var.trace_add("write", self._sync_actions)
-        self._sync_actions()
-
-        bottom = Card(page, pad=14, radius=16)
-        bottom.pack(side="bottom", fill="x", pady=(18, 0))
-        RoundButton(bottom.body, text="刷新", icon="refresh", width=84, height=36,
-                    command=self.refresh_status).pack(side="right")
-        for label, var in (("内核", self.core_var), ("节点来源", self.source_var)):
-            tk.Label(bottom.body, text=label, font=FONTS["ui"], fg=C["muted"], bg=bottom.fill
-                     ).pack(side="left", padx=(10, 8))
-            tk.Label(bottom.body, textvariable=var, anchor="w", font=FONTS["ui_b"],
-                     fg=C["text"], bg=bottom.fill).pack(side="left", padx=(0, 22))
-
-        grid = tk.Frame(page, bg=C["bg"])
-        grid.pack(fill="both", expand=True, pady=(18, 0))
-        grid.columnconfigure(0, weight=6, uniform="cols")
-        grid.columnconfigure(1, weight=5, uniform="cols")
-        grid.rowconfigure(0, weight=1)
-        traffic = Card(grid, pad=20, radius=16)
-        traffic.grid(row=0, column=0, sticky="nsew", padx=(0, 9))
-        self._card_title(traffic, "实时流量", "查看统计 ›", lambda: self.show_page("usage"))
-        self.speed_chart = SpeedChart(traffic.body, fmt_speed, interval_ms=2000, height=72)
-        self.speed_chart.pack(fill="both", expand=True, pady=(14, 0))
-
-        sel = Card(grid, pad=20, radius=16)
-        sel.grid(row=0, column=1, sticky="nsew", padx=(9, 0))
-        self._card_title(sel, "加速范围", "编辑规则 ›", lambda: self.show_page("profiles"))
         self.selection_var = tk.StringVar()
         self.web_summary = tk.StringVar()
         self.client_status = tk.StringVar()
         self.pending_var = tk.StringVar()
         self._pending_stop = False
-        for label, var in (("应用", self.selection_var), ("网站", self.web_summary)):
-            row = tk.Frame(sel.body, bg=sel.fill)
-            row.pack(fill="x", pady=(12, 0))
-            tk.Label(row, text=label, fg=C["muted"], bg=sel.fill, font=FONTS["ui"]
-                     ).pack(side="left", padx=(0, 18))
-            tk.Label(row, textvariable=var, fg=C["text"], bg=sel.fill, font=FONTS["ui_b"],
-                     anchor="w").pack(side="left", fill="x", expand=True)
-        tk.Frame(sel.body, height=1, bg=C["border"]).pack(fill="x", pady=(15, 9))
-        self.hint = tk.Label(sel.body, font=FONTS["small"], fg=C["subtext"], bg=sel.fill, anchor="w")
-        self.hint.pack(fill="x")
-        self.client_status.trace_add("write", self._hint_changed)
+        self.scope = tk.StringVar()
+        self.note = tk.StringVar()
+        self.speeds = tk.StringVar()
+        head = tk.Frame(page, bg=C["bg"])
+        head.pack(fill="x", pady=(10, 0))
+        profiles = lambda: self.show_page("profiles")
+        self.stack = RuleStack(head, profiles)
+        self.stack.pack(side="right", anchor="n")
+        preview = tk.Label(page, bg=C["text"], fg="white", font=FONTS["small"],
+                           padx=12, pady=8, justify="left", wraplength=310)
+
+        def preview_rules(_):
+            preview.configure(text=f"应用   {self.selection_var.get()}\n网站   {self.web_summary.get()}")
+            preview.place(relx=1, y=58, anchor="ne")
+            preview.lift()
+
+        self.stack.bind("<Enter>", preview_rules, add="+")
+        for event in ("<Leave>", "<Button-1>", "<Unmap>"):
+            self.stack.bind(event, lambda _: preview.place_forget(), add="+")
+        hour = time.localtime().tm_hour
+        greeting = "早上好" if 5 <= hour < 12 else "下午好" if 12 <= hour < 18 else "晚上好"
+        tk.Label(head, text=greeting, font=FONTS["h2"], bg=C["bg"], fg=C["text"]).pack(anchor="w")
+        summary = tk.Label(head, textvariable=self.scope, bg=C["bg"], fg=C["subtext"],
+                           font=FONTS["ui"], cursor="hand2")
+        summary.pack(anchor="w", pady=(4,0))
+        summary.bind("<Button-1>", lambda _: profiles())
+        self.dock = Dock(page, (
+            ("settings", "设置", self.open_settings),
+            ("profiles", "分流", profiles),
+            ("usage", "流量", lambda: self.show_page("usage")),
+            ("log", "日志", lambda: self.show_page("log")),
+        ))
+        self.dock.pack(side="bottom", pady=(0, 4))
+        page.bind("<Configure>", lambda e: self.dock.fit(e.width - 44))
+        self.dock.bind("<Configure>", lambda _: self._position_toasts(), add="+")
+        self.start_btn = ActionButton(self.dock.actions, self.start_accel)
+        self.stop_btn = ActionButton(self.dock.actions, self.stop_accel, stop=True)
+        self.connection = ConnectionView(page, self.status_var, self.node_var, self.delay_var,
+                                         self.note, self.open_settings)
+        self.connection.pack(fill="x", expand=True, pady=3)
+        self.live_row = tk.Frame(page, bg=C["bg"], height=43, width=400)
+        self.live_row.pack(pady=(0, 4))
+        self.live_row.pack_propagate(False)
+        self.speed_text = tk.Label(self.live_row, bg=C["bg"], font=FONTS["ui"], fg=C["subtext"],
+                                   textvariable=self.speeds)
+        self.switch_btn = RoundButton(self.live_row, text="换节点", icon="swap",
+                                      command=self.switch_node, width=105, height=38, busy=True)
+        self.status_var.trace_add("write", self._sync_actions)
+        for v in (self.client_status, self.source_var, self.core_var):
+            v.trace_add("write", self._hint_changed)
+        self._sync_actions()
 
     def _hint_changed(self, *_):
-        fallback = "未命中规则的连接直连，使用本机 DNS" if self.selective else "兼容模式可能接管系统代理及 DNS"
-        text = self.pending_var.get() or self.client_status.get() or fallback
-        self.hint.configure(text=text, fg=C["warn"] if self.pending_var.get() else C["subtext"])
+        state, core, source = self.status_var.get(), self.core_var.get(), self.source_var.get()
+        if self.pending_var.get():
+            hint = self.pending_var.get()
+        elif "重试" in state:
+            hint = "已暂停规则内的新连接"
+        elif self.client_status.get():
+            hint = self.client_status.get()
+        elif any(word in state for word in ("检测", "启动", "停止中", "退出")):
+            hint = "请稍候"
+        elif source.startswith("待配置"):
+            hint = "添加订阅或本地节点  ›"
+        elif self._session:
+            hint = ""
+        elif core and core != "就绪":
+            hint = "内核" + core
+        else:
+            hint = "按需分流  ·  使用本机 DNS" if self.selective else "兼容模式  ·  系统代理或 TUN"
+        if self.note.get() != hint:
+            self.note.set(hint)
 
     def _sync_actions(self, *_):
         state = self.status_var.get()
         running = any(t in state for t in ("加速中", "分流运行中", "重试"))
         stopping = "停止中" in state or "退出" in state
         starting = "启动" in state or "检测" in state
-        for button in (self.start_btn, self.switch_btn, self.stop_btn):
+        for button in (self.start_btn, self.stop_btn):
             button.place_forget()
+        self.speed_text.pack_forget()
+        self.switch_btn.pack_forget()
+        self._hint_changed()
         if running or starting or stopping:
             self.stop_btn.configure(text="停止中…" if stopping else "取消连接" if starting else "停止加速",
-                                    state="disabled" if stopping else "normal")
-            self.stop_btn.place(x=34, y=181)
+                                    subtitle="日本 · 自动选线", state="disabled" if stopping else "normal")
+            pending = bool(running and self.pending_var.get() and not self._pending_stop)
+            self.stop_btn.place(x=0, y=0, relwidth=.48 if pending else 1, relheight=1)
             if running:
-                self.switch_btn.place(x=196, y=181)
-                if self.pending_var.get() and not self._pending_stop:
-                    self.start_btn.configure(text="重新应用")
-                    self.start_btn.place(x=320, y=181)
+                self.switch_btn.pack(side="right", padx=(8, 12))
+                self.speed_text.pack(side="left", fill="x", expand=True)
+                if pending:
+                    self.start_btn.configure(text="重新应用", subtitle="")
+                    self.start_btn.place(relx=.51, y=0, relwidth=.49, relheight=1)
         else:
-            self.start_btn.configure(text="一键加速")
-            self.start_btn.place(x=34, y=181)
+            self.start_btn.configure(text="一键加速", subtitle="日本 · 自动选线")
+            self.start_btn.place(x=0, y=0, relwidth=1, relheight=1)
+
+    def _push_speed(self, down, up):
+        self.speeds.set(f"↓  {fmt_speed(down)}      ↑  {fmt_speed(up)}")
+        self.speed_chart.push(down, up)
 
     def _build_usage(self, page):
         self._page_header(page, "流量统计", "按本机记录统计代理与直连流量，订阅剩余额度以服务商为准。")
         _, body = self._scroll_area(page)
-        stats = Card(body, pad=24, radius=16)
+        live = Card(body, pad=16, radius=16)
+        live.pack(fill="x", pady=(0, 12))
+        self._card_title(live, "实时速率")
+        self.speed_chart = SpeedChart(live.body, fmt_speed, interval_ms=2000, height=80)
+        self.speed_chart.pack(fill="x", pady=(10, 0))
+        stats = Card(body, pad=16, radius=16)
         stats.pack(fill="x")
         tiles = tk.Frame(stats.body, bg=stats.fill)
         tiles.pack(fill="x")
@@ -332,12 +452,14 @@ class FlyApp:
         self.count_var = tk.StringVar()
         tk.Label(head, textvariable=self.count_var, fg=C["accent"], bg=C["bg"],
                  font=FONTS["ui_b"]).pack(side="left", padx=15)
-        RoundButton(head, text="添加或管理网站", icon="add", kind="secondary", command=self.open_custom_sites,
-                    width=150, height=40).pack(side="right")
-        self.apply_rules = RoundButton(head, text="重新应用", kind="accent", command=self.start_accel,
+        RoundButton(head, text="管理网站", icon="add", kind="secondary", command=self.open_custom_sites,
+                    width=110, height=38).pack(side="right")
+        pending = tk.Frame(page, bg=C["bg"])
+        pending.pack(fill="x")
+        self.apply_rules = RoundButton(pending, text="重新应用", kind="accent", command=self.start_accel,
                                        width=112, height=40)
-        tk.Label(head, textvariable=self.pending_var, fg=C["warn"], bg=C["bg"],
-                 font=FONTS["small"]).pack(side="left")
+        self.pending_label = tk.Label(pending, textvariable=self.pending_var, fg=C["warn"],
+                                      bg=C["bg"], font=FONTS["small"])
 
         svc = Card(page, pad=14)
         svc.pack(fill="x", pady=(0, 16))
@@ -346,33 +468,36 @@ class FlyApp:
         self.mode_switch = SwitchRow(row, self.selective_var, text="按需分流", command=self._mode_changed)
         self.mode_switch.pack(side="left")
         self.mode_help = tk.Label(row, bg=svc.fill, fg=C["subtext"], font=FONTS["ui"], anchor="w")
-        self.mode_help.pack(side="left", padx=20)
+        self.mode_help.pack(side="left", padx=(16, 0), fill="x", expand=True)
+        self.mode_help.configure(wraplength=230, font=FONTS["small"], justify="left")
+        self._wrap_label(self.mode_help)
         self.services_cb = SwitchRow(svc.body, self.services_var, text="默认加速常用服务",
                                      command=self._services_toggled)
+        self._wrap_label(self.services_cb.lb)
         tools = tk.Frame(page, bg=C["bg"])
         tools.pack(fill="x", pady=(0, 12))
-        self.filter_var = tk.StringVar()
-        tk.Label(tools, text="搜索规则", font=FONTS["ui"], fg=C["subtext"], bg=C["bg"]).pack(side="left")
-        self.search = ttk.Entry(tools, textvariable=self.filter_var, width=26)
-        self.search.pack(side="left", padx=10)
-        self.search.bind("<Escape>", lambda _: self.filter_var.set(""))
-        self.root.bind("<Control-f>", self._find_rule)
-        self.filter_var.trace_add("write", lambda *_: self._draw_profiles())
-        RoundButton(tools, text="清除搜索", font=FONTS["small"], width=80, height=32,
-                    command=lambda: self.filter_var.set("")).pack(side="left")
+        self._cols = 1
         self.bulk_label = tk.Label(tools, bg=C["bg"], fg=C["muted"], font=FONTS["small"])
         for value, label in ((False, "全不选"), (True, "全选")):
             RoundButton(tools, text=label, width=76, height=34,
                         command=lambda v=value: self._select_visible(v)).pack(side="right", padx=(8, 0))
-        self.bulk_label.pack(side="right")
+        self.bulk_label.pack(side="left")
         wrap = tk.Frame(page, bg=C["bg"])
         wrap.pack(fill="both", expand=True)
         self.profile_canvas, self.profiles_frame = self._scroll_area(wrap)
-        for col in (0, 1):
-            self.profiles_frame.columnconfigure(col, weight=1, uniform="p")
+        self.profile_canvas.bind("<Configure>", self._profile_width, add="+")
+
+    @staticmethod
+    def _wrap_label(label):
+        label.bind("<Configure>", lambda e: label.configure(wraplength=max(70, e.width-6)), add="+")
+
+    def _profile_width(self, event):
+        cols = max(1, min(3, (event.width-4)//283))
+        if self._cols != cols:
+            self._cols = cols
+            self._draw_profiles()
 
     def _find_rule(self, _event):
-        self.show_page("profiles", animate=False)
         self.search.focus_set()
         self.search.selection_range(0, "end")
         return "break"
@@ -409,8 +534,17 @@ class FlyApp:
         self.logbox.tag_configure("ok", foreground="#5FD9A0")
 
     def _build_about(self, page):
-        self._page_header(page, "分流说明", "按需分流使用 TUN，只有规则命中的流量走日本节点。")
+        head = self._page_header(page, "关于 FLY", f"Windows   /   v{self.version}")
+        RoundButton(head, text="刷新", command=self._refresh, width=88, height=36).place(relx=1, y=1, anchor="ne")
         _, page = self._scroll_area(page)
+        health = Card(page)
+        health.pack(fill="x", pady=(0, 14))
+        for caption, var in (("内核", self.core_var), ("节点来源", self.source_var), ("模式", self.mode_label)):
+            row = tk.Frame(health.body, bg=health.fill)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text=caption, font=FONTS["ui"], bg=health.fill, fg=C["muted"]).pack(side="left")
+            tk.Label(row, textvariable=var, font=FONTS["ui"], bg=health.fill, fg=C["text"],
+                     wraplength=270, justify="right").pack(side="right")
         rules = Card(page); rules.pack(fill="x")
         for i, text in enumerate((
             "应用按 EXE 进程匹配。单独勾选 Spotify 只加速桌面客户端，不包含网页播放器。FLY 不会自动启动应用或打开网页。",
@@ -422,14 +556,18 @@ class FlyApp:
             row = tk.Frame(rules.body, bg=rules.fill); row.pack(fill="x", pady=(0 if i == 0 else 12, 0))
             tk.Label(row, text=ICONS.get("check", ""), font=FONTS["icon_s"], bg=rules.fill,
                      fg=C["ok"]).pack(side="left", anchor="n", padx=(0, 10))
-            tk.Label(row, text=text, font=FONTS["ui"], bg=rules.fill, fg=C["text"], anchor="w",
-                     justify="left", wraplength=700).pack(side="left", fill="x", expand=True)
+            label = tk.Label(row, text=text, font=FONTS["ui"], bg=rules.fill, fg=C["text"], anchor="w",
+                     justify="left", wraplength=350)
+            label.pack(side="left", fill="x", expand=True)
+            self._wrap_label(label)
         info = Card(page); info.pack(fill="x", pady=(14, 0))
         self._card_title(info, f"关于 FLY v{self.version}")
-        tk.Label(info.body, justify="left", anchor="w", wraplength=720, bg=info.fill, fg=C["subtext"],
+        legal = tk.Label(info.body, justify="left", anchor="w", wraplength=350, bg=info.fill, fg=C["subtext"],
                  font=FONTS["ui"], text=(
                      "FLY 是开源的 Mihomo 选择性代理 / 策略分流前端。FLY 不提供代理节点、VPS、会员、账号、付费、兑换码或任何网络服务；"
-                     "订阅 URL、UUID 等凭据只保存在本机 private\\ 目录。")).pack(fill="x", pady=(8, 0))
+                     "订阅 URL、UUID 等凭据只保存在本机 private\\ 目录。"))
+        legal.pack(fill="x", pady=(8, 0))
+        self._wrap_label(legal)
 
     def toast(self, text, kind="info", title=None):
         try:
@@ -453,12 +591,14 @@ class FlyApp:
 
     # ---- 界面记忆 ----
     def _restore_geometry(self, geo):
-        m = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", geo or "")
+        m = re.fullmatch(r"(\d+)x(\d+)((?:\+-?|-)\d+)((?:\+-?|-)\d+)", geo or "")
         if not m:
+            height = min(760, max(660, self.root.winfo_screenheight() - 92))
+            self.root.geometry(f"510x{height}")
             return
-        w, h, x, y = (int(v) for v in m.groups())
+        w, h, x, y = (int(v.removeprefix("+")) for v in m.groups())
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        w, h = max(960, min(w, sw)), max(700, min(h, sh))
+        w, h = max(478, min(w, sw)), max(660, min(h, sh-72))
         # 上次在副屏、或屏幕分辨率变了导致窗口跑到屏幕外时，只恢复大小
         if -20 <= y <= sh - 80 and x + w >= 120 and x <= sw - 120:
             self.root.geometry(f"{w}x{h}+{x}+{y}")
@@ -474,7 +614,7 @@ class FlyApp:
         return None
 
     def _schedule_ui_save(self):
-        if self._editing_many:
+        if self._editing_many or self._closing:
             return
         if self._ui_save_job:
             try: self.root.after_cancel(self._ui_save_job)
@@ -482,8 +622,10 @@ class FlyApp:
         self._ui_save_job = self.root.after(600, self._save_ui_state)
 
     def _save_ui_state(self):
-        self._ui_save_job = None
-        updates = {"last_page": self._page or "home"}
+        if self._ui_save_job:
+            self.root.after_cancel(self._ui_save_job)
+            self._ui_save_job = None
+        updates = {"last_page": "home" if self._page == "settings" else self._page or "home"}
         if self.selective:
             updates.update(selective_profiles=self.selected_profiles(),
                            selective_known_profiles=list(self.profile_vars))
@@ -617,6 +759,8 @@ class FlyApp:
         apps = [p["name"] for p in items if needs_tun(p)]
         sites = [p["name"] for p in items if not needs_tun(p)]
         self.count_var.set(f"已选 {len(selected)} / {len(self.profile_vars)}")
+        self.scope.set(f"已选 {len(apps)} 个应用和 {len(sites)} 组网站")
+        self.stack.set(items)
 
         def summary(names):
             if not names:
@@ -638,10 +782,11 @@ class FlyApp:
         if changed:
             self.apply_rules.configure(text="停止加速" if self._pending_stop else "重新应用",
                                        command=self.stop_accel if self._pending_stop else self.start_accel)
-            self.apply_rules.pack(side="right", padx=10)
+            self.pending_label.pack(side="left")
+            self.apply_rules.pack(side="right", pady=(0, 8))
         else:
+            self.pending_label.pack_forget()
             self.apply_rules.pack_forget()
-        self._hint_changed()
         self._sync_actions()
 
     def _rule_state(self):
@@ -658,8 +803,6 @@ class FlyApp:
                 "其他应用也可能经过 Mihomo。确定切换吗？", parent=self.root):
             self.selective_var.set(True)
             return
-        if self._ui_save_job is not None:
-            self.root.after_cancel(self._ui_save_job)
         self._save_ui_state()
         self.selective = bool(self.selective_var.get())
         self.initial_ids.clear()
@@ -669,6 +812,8 @@ class FlyApp:
     def reload_profiles(self, first=False):
         previous = {pid for pid,var in self.profile_vars.items() if var.get()}
         self.profiles = list_routing_profiles(PATHS)
+        saved = load_app_settings(PATHS)
+        self.game_exes = saved.get("game_exes", {})
         self.profile_by_id = {r["id"]:r for r in self.profiles}
         if self.selective:
             self.mode_label.set("按需分流  ·  TUN")
@@ -688,7 +833,6 @@ class FlyApp:
         self.profile_vars = {}
         initial = self.initial_ids if first else previous
         if first and not initial:
-            saved = load_app_settings(PATHS)
             initial = (selective_selection(saved, [p["id"] for p in selectable])
                        if self.selective else set(saved.get("selected_profiles", [])))
         elif not first and self.selective:
@@ -706,16 +850,24 @@ class FlyApp:
     def _draw_profiles(self):
         for child in self.profiles_frame.winfo_children():
             child.destroy()
+        cols = self._cols
+        for col in range(3):
+            active = col < cols
+            self.profiles_frame.columnconfigure(col, weight=1 if active else 0, uniform="rule" if active else "")
         term = self.filter_var.get().strip().casefold()
         visible = []
         for p in self.profiles:
             if p["id"] not in self.profile_vars:
                 continue
-            values = (p["id"], p["name"], *p.get("domains", []), *p.get("processes", []))
+            extra = self.game_exes.get(p["id"], "")
+            if self.selective and (p["id"] == "spotify" or not needs_tun(p)):
+                extra = ""
+            values = (p["id"], p["name"], *p.get("domains", []), *p.get("processes", []),
+                      PureWindowsPath(extra).name)
             if not term or any(term in v.casefold() for v in values):
                 visible.append(p)
         self.visible_ids = [p["id"] for p in visible]
-        self.bulk_label.configure(text=f"仅对 {len(visible)} 个搜索结果生效" if term else "")
+        self.bulk_label.configure(text=f"仅对 {len(visible)} 个搜索结果生效" if term else "应用与网站")
         row = 0
         for is_app, title in ((True, "应用"), (False, "网站")):
             group = [p for p in visible if needs_tun(p) == is_app]
@@ -730,12 +882,12 @@ class FlyApp:
                 if len(names)>1:
                     detail += f"  +{len(names)-1}"
                 tile = ProfileTile(self.profiles_frame, p["name"], [detail], self.profile_vars[p["id"]], profile_id=p["id"])
-                tile.grid(row=row+i//2, column=i%2, sticky="nsew",
-                          padx=(0,6) if i%2==0 else (6,0), pady=(0,10))
-            row += (len(group) + 1) // 2
+                tile.grid(row=row+i//cols, column=i%cols, sticky="nsew",
+                          padx=(0 if i%cols == 0 else 5, 0 if i%cols == cols-1 else 5), pady=(0, 9))
+            row += (len(group) + cols - 1) // cols
         if not visible:
             tk.Label(self.profiles_frame, text="没有匹配的应用或网站", fg=C["muted"],
-                     bg=C["bg"], font=FONTS["ui"]).grid(columnspan=2, pady=24)
+                     bg=C["bg"], font=FONTS["ui"]).grid(columnspan=cols, pady=24)
         self.profile_canvas.yview_moveto(0)
 
     def selected_profiles(self):
@@ -812,7 +964,7 @@ class FlyApp:
                 except (RuntimeError, tk.TclError):
                     pass
         if not self._closing:
-            self.root.after(100,self.flush_logs)
+            self._log_job = self.root.after(100, self.flush_logs)
 
     @staticmethod
     def _log_tag(text):
@@ -910,7 +1062,7 @@ class FlyApp:
                 if last:
                     dt=max(0.5, now-last[0])
                     speed=(max(0,down-last[2])/dt, max(0,up-last[1])/dt)
-                    self._ui(lambda sp=speed: None if stop.is_set() else self.speed_chart.push(*sp))
+                    self._ui(lambda sp=speed: None if stop.is_set() else self._push_speed(*sp))
                 last=(now,up,down)
                 proxied,direct=meter.feed(data)
                 if stop.is_set(): break
@@ -1016,12 +1168,27 @@ class FlyApp:
         self.root.after(500, self._autostart_when_core_ready)
 
     def open_settings(self):
-        def saved():
-            if self._session:
-                self._rule_revision += 1
-                self._update_launch_hint()
-            self.refresh_status()
-        SettingsWindow(self.root, PATHS, self.profiles, saved)
+        self.show_page("settings")
+
+    def _save_settings(self, _=None):
+        if self._page == "settings" and self._panel:
+            self._panel.save()
+            return "break"
+
+    def _close_settings(self):
+        self.show_page("home")
+        if self._panel:
+            self._panel.destroy()
+            self._panel = None
+
+    def _settings_saved(self):
+        self.game_exes = load_app_settings(PATHS).get("game_exes", {})
+        if self._session:
+            self._rule_revision += 1
+            self._update_launch_hint()
+        self._close_settings()
+        self.refresh_status()
+        self.toast("设置已保存。", "ok")
 
     def open_custom_sites(self):
         CustomSitesWindow(self.root, PATHS, self._custom_saved)
@@ -1077,6 +1244,7 @@ class FlyApp:
         elevate = tun and not is_admin()
         if elevate:
             self.log("[FLY] TUN 需要 UAC，仅授权给已验证的 mihomo.exe。")
+        self.show_page("home")
         self._active_rules = self._rule_state()
         self.status_var.set("启动中...")
         self.start_btn.configure(state="disabled")
@@ -1116,6 +1284,7 @@ class FlyApp:
             self.client_status.set("")
             self._update_launch_hint()
             self.speed_chart.idle()
+            self.speeds.set("")
             self.node_var.set("-")
             self.delay_var.set("-")
             self.start_btn.configure(state="normal")
@@ -1182,8 +1351,6 @@ class FlyApp:
             return
         self._closing = True
         self._request_stop()
-        if self._ui_save_job:
-            self.root.after_cancel(self._ui_save_job)
         self._save_ui_state()
         if not self._session:
             self._finish_close()
@@ -1204,6 +1371,7 @@ class FlyApp:
         threading.Thread(target=cleanup, name="fly-close", daemon=True).start()
 
     def _destroy(self):
+        self.root.after_cancel(self._log_job)
         self._destroyed = True
         self.root.destroy()
 

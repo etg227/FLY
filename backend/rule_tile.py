@@ -46,8 +46,8 @@ def _identity(cv, profile_id, name):
         cv.create_text(17, 17, text=glyph, font=font, fill=fg)
 
 
-def _switch_image(master, selected):
-    """Render one pair per list, retaining native Checkbutton input and state."""
+def _switch_image(master, selected, surface):
+    """Render one pair per hover state per list, retaining native Checkbutton input and state."""
     image = tk.PhotoImage(master=master, width=36, height=20)
     track = C["accent"] if selected else "#A1AFC3"
     center = 26 if selected else 10
@@ -56,7 +56,7 @@ def _switch_image(master, selected):
         edge = math.hypot(max(0, abs(x - 18) - 8), y) - 9.5
         knob = math.hypot(x - center, y) - 7
         if edge > 0:
-            return _mix(track, C["card"], min(1, edge))
+            return _mix(track, surface, min(1, edge))
         return _mix("#FFFFFF", track, max(0, min(1, knob)))
 
     image.put(" ".join("{" + " ".join(pixel(x + .5, y - 9.5) for x in range(36)) + "}"
@@ -67,18 +67,25 @@ def _switch_image(master, selected):
 class ProfileTile(Card):
     """Click anywhere, or use Tab and Space to edit one BooleanVar."""
 
+    # Each pair contains the surface beneath the off/on version of the switch.
+    _SURFACES = ((C["card"], "#EEF5FF"), ("#F2F7FF", "#E4F0FF"))
+
     def __init__(self, master, name, tags, variable, profile_id=""):
-        super().__init__(master, pad=9, radius=11, height=64)
+        super().__init__(master, pad=9, radius=15, height=68)
         self.pack_propagate(False)
         self.var = variable
+        self._hover = self._focused = False
         body = self.body
-        mark = tk.Canvas(body, width=34, height=34, bg=self.fill, bd=0, highlightthickness=0)
+        mark = self._mark = tk.Canvas(body, width=34, height=34, bg=self.fill, bd=0, highlightthickness=0)
         mark.pack(side="left", padx=(5, 11))
         _identity(mark, profile_id or name.casefold(), name)
 
         if not hasattr(master, "_rule_switches"):
-            master._rule_switches = (_switch_image(master, False), _switch_image(master, True))
-        off, on = master._rule_switches
+            master._rule_switches = [
+                (_switch_image(master, False, off), _switch_image(master, True, on))
+                for off, on in self._SURFACES
+            ]
+        off, on = master._rule_switches[0]
         self.box = tk.Checkbutton(body, text=name, variable=variable, image=off, selectimage=on,
                                   indicatoron=False, takefocus=True, relief="flat", overrelief="flat",
                                   bg=self.fill, activebackground=self.fill, selectcolor=self.fill,
@@ -87,28 +94,83 @@ class ProfileTile(Card):
         self.box.bind("<Button-1>", lambda _: self.box.focus_set())
         self.box.bind("<Return>", self._toggle)
         self.box.bind("<FocusIn>", self._focus)
-        self.box.bind("<FocusOut>", lambda _: self.set_colors(outline=C["border"]))
+        self.box.bind("<FocusOut>", self._focus)
+        self.bind("<Enter>", self._pointer)
+        self.bind("<Leave>", self._pointer)
 
         text = tk.Frame(body, bg=self.fill)
         text.pack(side="left", fill="x", expand=True)
         self.name = tk.Label(text, text=name, font=FONTS["ui_b"], fg=C["text"],
                              bg=self.fill, anchor="w", padx=0, pady=0, bd=0)
         self.name.pack(fill="x")
-        detail = tk.Label(text, text="  ·  ".join(tags), font=FONTS["small"], fg=C["muted"],
+        description = "  ·  ".join(tags)
+        detail = tk.Label(text, text=description, font=FONTS["small"], fg=C["muted"],
                           bg=self.fill, anchor="w", padx=0, pady=0, bd=0)
-        detail.pack(fill="x", pady=(1, 0))
+        detail.pack(fill="x", pady=(2, 0))
+
+        def fit(event):
+            short = "DMM（整浏览器）" if profile_id == "dmm_full" else None
+            self._fit(self.name, name, event.width, short)
+            self._fit(detail, description, event.width)
+
+        text.bind("<Configure>", fit)
         for widget in (self, self._canvas, body, mark, text, self.name, detail):
             widget.configure(cursor="hand2")
             widget.bind("<Button-1>", self._toggle)
+
+        self._trace = variable.trace_add("write", self._style)
+        self.bind("<Destroy>", self._untrace, add="+")
+        self._style()
+
+    @staticmethod
+    def _fit(label, text, width, short=None):
+        font = label.cget("font")
+
+        def fits(value):
+            return label.tk.call("font", "measure", font, value) <= width
+
+        if not fits(text):
+            if short and fits(short):
+                text = short
+            else:
+                lo, hi = 0, len(text)
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if fits(text[:mid] + "…"):
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                text = text[:lo] + "…"
+        label.configure(text=text)
+
+    def _untrace(self, event):
+        if event.widget is self:
+            self.var.trace_remove("write", self._trace)
+
+    def _style(self, *_):
+        selected = self.var.get()
+        fill = self._SURFACES[self._hover][selected]
+        outline = "#BFD6FC" if selected or self._hover else C["border"]
+        self.set_colors(fill=fill, outline=C["accent"] if self._focused else outline)
+        self._mark.configure(bg=fill)
+        off, on = self.master._rule_switches[self._hover]
+        self.box.configure(image=off, selectimage=on, activebackground=fill, selectcolor=fill)
+
+    def _pointer(self, event):
+        self._hover = event.type == tk.EventType.Enter
+        self._style()
 
     def _toggle(self, _e=None):
         self.box.focus_set()
         self.box.invoke()
         return "break"
 
-    def _focus(self, _event):
-        self.set_colors(outline=C["accent"])
-        # Keep tab navigation visible in the scrolling two-column list.
+    def _focus(self, event):
+        self._focused = event.type == tk.EventType.FocusIn
+        self._style()
+        if not self._focused:
+            return
+        # Keep tab navigation visible in the scrolling list.
         viewport = self.master.master
         if isinstance(viewport, tk.Canvas):
             top = self.winfo_rooty() - viewport.winfo_rooty()

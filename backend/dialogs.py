@@ -22,17 +22,134 @@ from .config import (
     update_app_settings,
     validate_profile,
 )
-from .ui_theme import C, FONTS, style_toplevel, toast
+from .ui_theme import C, FONTS, autohide, style_toplevel, toast
+
+
+def _size_dialog(dialog, master, width, height):
+    """Keep dialogs usable with a narrow app window or a small display."""
+    available = master.winfo_width()
+    if available > 1:
+        width = min(width, available)
+    width = max(390, min(width, dialog.winfo_screenwidth() - 32))
+    height = max(420, min(height, dialog.winfo_screenheight() - 96))
+    dialog.geometry(f"{width}x{height}")
+    dialog.minsize(390, 420)
+
+
+class _ScrollingRows(ttk.Frame):
+    """Vertical scrolling for a form, including keyboard focus and wheel input."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        ttk.Style(self).configure("Preferences.TFrame", background=C["card"])
+        self.canvas = tk.Canvas(self, bg=C["card"], bd=0, highlightthickness=0, width=1, height=1)
+        scroll = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.configure(yscrollcommand=autohide(scroll, side="right", fill="y", before=self.canvas))
+        self.rows = ttk.Frame(self.canvas, style="Preferences.TFrame")
+        window = self.canvas.create_window(0, 0, window=self.rows, anchor="nw")
+        self.rows.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(window, width=e.width))
+        self._bind(self.canvas)
+        self._bind(self.rows)
+
+    def bind_fields(self, parent=None):
+        for widget in (parent or self.rows).winfo_children():
+            self._bind(widget)
+            self.bind_fields(widget)
+
+    def _bind(self, widget):
+        widget.bind("<FocusIn>", self._show_field)
+        widget.bind("<MouseWheel>", lambda e: self._wheel(-1 if e.delta > 0 else 1))
+        widget.bind("<Button-4>", lambda e: self._wheel(-1))
+        widget.bind("<Button-5>", lambda e: self._wheel(1))
+
+    def _show_field(self, event):
+        top = event.widget.winfo_rooty() - self.rows.winfo_rooty()
+        first = self.canvas.canvasy(0)
+        if top < first or top + event.widget.winfo_height() > first + self.canvas.winfo_height():
+            self.canvas.yview_moveto(max(0, top - 6) / max(1, self.rows.winfo_height()))
+
+    def _wheel(self, step):
+        if self.rows.winfo_height() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(step, "units")
+        return "break"
 
 
 class SettingsWindow(tk.Toplevel):
+    """Standalone host for callers that don't have an in-window settings page."""
+
     def __init__(self, master, paths, profiles, on_saved):
         super().__init__(master)
-        self.paths = paths
         self.title("FLY · 设置")
-        self.geometry("680x560")
-        self.minsize(600, 524)
+        _size_dialog(self, master, 920, 500)
         style_toplevel(self)
+
+        def saved():
+            on_saved()
+            toast(master, "设置已保存。", "ok")
+            self.destroy()
+
+        self.panel = SettingsPanel(self, paths, profiles, saved, self.destroy)
+        self.panel.pack(fill="both", expand=True)
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Control-s>", lambda e: self.panel.save())
+
+
+class _Category(tk.Canvas):
+    """Keyboard-accessible sidebar choice with font-independent line icons."""
+
+    def __init__(self, master, label, icon, command):
+        super().__init__(master, width=176, height=54, bg=C["bg"], bd=0,
+                         highlightthickness=0, takefocus=True, cursor="hand2")
+        self.label, self.icon = label, icon
+        self.compact = False
+        self.selected = self.hover = False
+        self.bind("<Button-1>", lambda e: command())
+        self.bind("<Return>", lambda e: command())
+        self.bind("<space>", lambda e: command())
+        self.bind("<Enter>", lambda e: self.paint(True))
+        self.bind("<Leave>", lambda e: self.paint(False))
+        for event in ("<FocusIn>", "<FocusOut>", "<Configure>"):
+            self.bind(event, lambda e: self.paint(self.hover))
+
+    def paint(self, hover):
+        self.hover = hover
+        self.delete("all")
+        fg = C["accent"] if self.selected or hover else C["text"]
+        self.configure(bg=C["card"] if self.selected else C["nav_hi"] if hover else C["bg"])
+        width, height = self.winfo_width(), self.winfo_height()
+        if self.focus_get() is self:
+            self.create_rectangle(2, 2, width - 3, height - 3, outline=fg, dash=(2, 3))
+        if self.compact:
+            self.create_text(width / 2, height / 2 - 1, text=self.label, fill=fg,
+                             font=FONTS["ui_b" if self.selected else "ui"])
+            if self.selected:
+                self.create_line(width / 2 - 16, height - 2, width / 2 + 16, height - 2,
+                                 fill=fg, width=3, capstyle="round")
+            return
+        if self.selected:
+            self.create_rectangle(0, 10, 4, 44, fill=fg, outline="")
+        if self.icon == "network":
+            self.create_oval(21, 18, 39, 36, outline=fg, width=2)
+            self.create_oval(26, 18, 34, 36, outline=fg)
+            self.create_line(21, 27, 39, 27, fill=fg)
+        elif self.icon == "apps":
+            for x in (22, 32):
+                for y in (19, 29):
+                    self.create_rectangle(x, y, x + 6, y + 6, outline=fg, width=2)
+        else:
+            for x, y in ((25, 20), (34, 27), (28, 34)):
+                self.create_line(21, y, 39, y, fill=fg, width=2)
+                self.create_oval(x - 2, y - 2, x + 2, y + 2, outline=fg, fill=fg)
+        self.create_text(54, 27, text=self.label, anchor="w", fill=fg,
+                         font=FONTS["ui_b" if self.selected else "ui"])
+
+
+class SettingsPanel(ttk.Frame):
+    def __init__(self, master, paths, profiles, on_saved, on_cancel):
+        super().__init__(master)
+        self.paths = paths
         ensure_private_files(self.paths)
         src = load_node_source(self.paths)
         app = load_app_settings(self.paths)
@@ -47,14 +164,7 @@ class SettingsWindow(tk.Toplevel):
         self.exe_vars = {r["id"]: tk.StringVar(value=str(exes.get(r["id"], ""))) for r in self.tun_profiles}
 
         style = ttk.Style(self)
-        style.configure("Settings.TNotebook", background=C["bg"], borderwidth=0)
-        style.configure("Settings.TNotebook.Tab", font=FONTS["ui_b"], padding=(16, 9),
-                        background=C["bg"], foreground=C["subtext"], borderwidth=0)
-        style.map("Settings.TNotebook.Tab",
-                  padding=[("selected", (16, 9)), ("!selected", (16, 9))],
-                  background=[("selected", C["accent_bg"]), ("active", C["card_alt"])],
-                  foreground=[("selected", C["accent"]), ("active", C["text"])])
-        style.configure("Browse.TButton", background=C["card_alt"], foreground=C["accent"])
+        style.configure("Browse.TButton", background=C["bg"], foreground=C["accent"])
         style.configure("Preferences.TFrame", background=C["card"])
         style.configure("Preferences.TLabel", background=C["card"])
         style.configure("Preferences.TRadiobutton", background=C["card"])
@@ -62,31 +172,79 @@ class SettingsWindow(tk.Toplevel):
         style.configure("Preferences.TCheckbutton", background=C["card"])
         style.map("Preferences.TCheckbutton", background=[("active", C["card"])])
 
-        body = ttk.Frame(self, padding=(20, 18))
-        body.pack(fill="both", expand=True)
-        footer = ttk.Frame(body)
-        footer.pack(side="bottom", fill="x", pady=(16, 0))
-        ttk.Button(footer, text="保存设置", style="Accent.TButton", command=self.save).pack(side="right")
-        ttk.Button(footer, text="取消", command=self.destroy).pack(side="right", padx=(0, 10))
-        ttk.Label(footer, text="节点和进程设置将在下次连接时生效。", foreground=C["subtext"],
-                  font=FONTS["small"]).pack(side="left")
-
-        self.tabs = ttk.Notebook(body, style="Settings.TNotebook")
-        self.tabs.pack(fill="both", expand=True)
-        self.source_tab = self._tab("节点来源")
+        self.sidebar = ttk.Frame(self)
+        self.sidebar.pack(side="left", fill="y")
+        body = ttk.Frame(self, style="Preferences.TFrame")
+        body.pack(side="left", fill="both", expand=True)
+        self.content = ttk.Frame(body, style="Preferences.TFrame")
+        self.compact = None
+        self.exe_labels = []
+        self.categories = {}
+        self.source_tab = self._category("节点来源", "network")
         self._source_controls()
         if self.tun_profiles:
-            self.exe_tab = self._tab("应用进程")
+            self.exe_tab = self._category("应用进程", "apps")
             self._exe_controls()
-        self.options_tab = self._tab("连接与偏好")
+        self.options_tab = self._category("连接与偏好", "options")
         self._option_controls()
-        self.bind("<Escape>", lambda e: self.destroy())
-        self.bind("<Control-s>", lambda e: self.save())
+        self._select(self.source_tab)
 
-    def _tab(self, name):
-        frame = ttk.Frame(self.tabs, padding=20, style="Preferences.TFrame")
-        self.tabs.add(frame, text=name)
+        footer = self.footer = ttk.Frame(body, style="Preferences.TFrame", padding=(26, 12))
+        footer.pack(side="bottom", fill="x")
+        ttk.Button(footer, text="保存设置", style="Accent.TButton", command=self.save).pack(side="right")
+        ttk.Button(footer, text="取消", style="Browse.TButton", command=on_cancel).pack(side="right", padx=(0, 10))
+        self.hint = ttk.Label(footer, style="Preferences.TLabel", foreground=C["subtext"], font=FONTS["small"])
+        self.hint.pack(side="left")
+        self.divider = tk.Frame(body, height=1, bg=C["border"])
+        self.divider.pack(side="bottom", fill="x", padx=26)
+        self.content.pack(fill="both", expand=True)
+        self.bind("<Configure>", self._resize)
+
+    def _resize(self, event):
+        compact = event.width < 790
+        if self.compact == compact:
+            return
+        self.compact = compact
+        pad = 14 if compact else 26
+        self.sidebar.pack_configure(side="top" if compact else "left", fill="x" if compact else "y")
+        for frame, item in self.categories.items():
+            frame.configure(padding=(pad, 12 if compact else 18, pad, 10))
+            item.compact = compact
+            item.configure(width=1 if compact else 176, height=42 if compact else 54)
+            item.pack_configure(side="left" if compact else "top", expand=compact, fill="x")
+        self.footer.configure(padding=(pad, 9 if compact else 12))
+        self.divider.pack_configure(padx=pad)
+        self.hint.configure(text="下次连接生效" if compact else "节点和进程设置将在下次连接时生效。")
+        for label in self.exe_labels:
+            label.configure(wraplength=115 if compact else 216)
+        if self.exe_labels:
+            self.spotify_hint.configure(wraplength=342 if compact else 560)
+        self.watch_hint.configure(wraplength=342 if compact else 530)
+        for label in self.timing_hints:
+            label.configure(wraplength=112 if compact else 240)
+
+    def _category(self, name, icon):
+        frame = ttk.Frame(self.content, padding=(26, 18, 26, 12), style="Preferences.TFrame")
+        item = _Category(self.sidebar, name, icon, lambda: self._select(frame, focus=True))
+        item.pack(fill="x")
+        self.categories[frame] = item
+        for key, step in (("<Up>", -1), ("<Down>", 1), ("<Left>", -1), ("<Right>", 1)):
+            item.bind(key, lambda event, delta=step: self._step(frame, delta))
         return frame
+
+    def _step(self, current, delta):
+        pages = list(self.categories)
+        self._select(pages[(pages.index(current) + delta) % len(pages)], focus=True)
+
+    def _select(self, page, focus=False):
+        for frame, item in self.categories.items():
+            item.selected = frame is page
+            item.paint(item.hover)
+            if frame is not page:
+                frame.pack_forget()
+        page.pack(fill="both", expand=True)
+        if focus:
+            self.categories[page].focus_set()
 
     @staticmethod
     def _label(parent, text, heading=False, **kwargs):
@@ -98,11 +256,11 @@ class SettingsWindow(tk.Toplevel):
         tab = self.source_tab
         self._label(tab, "选择节点来源", heading=True).pack(anchor="w")
         top = ttk.Frame(tab, style="Preferences.TFrame")
-        top.pack(fill="x", pady=(12, 0))
+        top.pack(fill="x", pady=(8, 0))
         ttk.Radiobutton(top, text=r"本地文件   private\nodes.yaml", style="Preferences.TRadiobutton",
                         variable=self.mode, value="file").pack(side="left")
         ttk.Button(top, text="打开文件", style="Browse.TButton", command=self._open_nodes).pack(side="right")
-        tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=14)
+        tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=10)
         ttk.Radiobutton(tab, text="Clash / Mihomo 订阅", style="Preferences.TRadiobutton",
                         variable=self.mode, value="subscription").pack(anchor="w")
         self._label(tab, "每行粘贴一个订阅链接，多个订阅将合并使用。").pack(anchor="w", pady=(5, 10))
@@ -111,23 +269,25 @@ class SettingsWindow(tk.Toplevel):
         area = ttk.Frame(tab, style="Preferences.TFrame")
         area.pack(fill="both", expand=True)
         scrollbar = ttk.Scrollbar(area, orient="vertical")
-        scrollbar.pack(side="right", fill="y")
         self.sub_text = tk.Text(
             area, height=4, width=1, wrap="char", font=FONTS["mono"], relief="flat",
             bd=0, bg=C["card"], fg=C["text"], insertbackground=C["text"],
             highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["accent"],
-            padx=10, pady=8, undo=True, yscrollcommand=scrollbar.set,
+            padx=10, pady=8, undo=True,
         )
         self.sub_text.pack(fill="both", expand=True)
         scrollbar.configure(command=self.sub_text.yview)
+        self.sub_text.configure(yscrollcommand=autohide(scrollbar, side="right", fill="y", before=self.sub_text))
         self.sub_text.insert("1.0", "\n".join(self._sub_urls))
         self.sub_text.edit_reset()
         self.sub_text.edit_modified(False)
         self.sub_text.bind("<<Modified>>", self._edited_urls)
-        self.sub_text.bind("<Tab>", lambda e: self._leave_urls())
+        self.sub_text.bind("<Tab>", self._leave_urls)
+        self.sub_text.bind("<Shift-Tab>", self._leave_urls)
 
-    def _leave_urls(self):
-        self.sub_text.tk_focusNext().focus_set()
+    def _leave_urls(self, event):
+        target = self.sub_text.tk_focusPrev() if event.state & 1 else self.sub_text.tk_focusNext()
+        target.focus_set()
         return "break"
 
     def _edited_urls(self, _event):
@@ -139,75 +299,65 @@ class SettingsWindow(tk.Toplevel):
     def _open_nodes(self):
         try:
             os.startfile(str(self.paths.nodes_yaml))
-        except OSError:
+        except (AttributeError, OSError):
             toast(self, r"请用文本编辑器打开 private\nodes.yaml。", "warn")
 
     def _exe_controls(self):
         tab = self.exe_tab
         self._label(tab, "附加进程（可选）", heading=True).pack(anchor="w")
-        self._label(tab, "留空使用内置规则。添加 EXE 只匹配进程名，不会启动应用。").pack(anchor="w", pady=(6, 12))
-        self._label(tab, "按需分流只匹配 Spotify.exe。为 Spotify 添加的进程仅在兼容模式生效。",
-                    wraplength=490).pack(side="bottom", anchor="w", pady=(12, 0))
-        scroll = ttk.Scrollbar(tab, orient="vertical")
-        canvas = tk.Canvas(tab, bg=C["card"], bd=0, highlightthickness=0, width=1, height=1,
-                           yscrollcommand=scroll.set)
-        scroll.configure(command=canvas.yview)
-        scroll.pack(side="right", fill="y")
-        canvas.pack(fill="both", expand=True)
-        fields = ttk.Frame(canvas, style="Preferences.TFrame")
-        window = canvas.create_window(0, 0, window=fields, anchor="nw")
+        self._label(tab, "留空沿用内置规则。添加 EXE 不会启动应用。").pack(anchor="w", pady=(4, 8))
+        self.spotify_hint = self._label(tab, "按需分流时，Spotify 只匹配 Spotify.exe。为它添加的进程仅在兼容模式下生效。")
+        self.spotify_hint.pack(side="bottom", anchor="w", pady=(6, 0))
+        scroller = _ScrollingRows(tab)
+        scroller.pack(fill="both", expand=True)
+        fields = scroller.rows
         fields.columnconfigure(1, weight=1)
-        fields.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
 
-        def show_row(event):
-            top = event.widget.winfo_y()
-            bottom = top + event.widget.winfo_height()
-            first = canvas.canvasy(0)
-            if top < first or bottom > first + canvas.winfo_height():
-                canvas.yview_moveto(max(0, top - 6) / max(1, fields.winfo_height()))
-
-        def wheel(event):
-            if fields.winfo_height() > canvas.winfo_height():
-                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-
+        self.exe_entries = {}
         for row, profile in enumerate(self.tun_profiles):
             pid = profile["id"]
-            name = self._label(fields, profile["name"], wraplength=160)
+            name = self._label(fields, profile["name"], wraplength=216)
+            self.exe_labels.append(name)
             name.grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
             entry = ttk.Entry(fields, width=12, textvariable=self.exe_vars[pid])
+            self.exe_entries[pid] = entry
             entry.grid(row=row, column=1, sticky="ew", pady=2)
             browse = ttk.Button(fields, text="浏览…", style="Browse.TButton", width=6,
                                 command=lambda pid=pid: self.browse(pid))
-            browse.grid(row=row, column=2, padx=10, pady=2)
-            entry.bind("<FocusIn>", show_row)
-            browse.bind("<FocusIn>", show_row)
-            for widget in (entry, name, browse):
-                widget.bind("<MouseWheel>", wheel)
-        fields.bind("<MouseWheel>", wheel)
-        canvas.bind("<MouseWheel>", wheel)
+            browse.grid(row=row, column=2, padx=(10, 0), pady=2)
+        scroller.bind_fields()
 
     def _option_controls(self):
-        tab = self.options_tab
+        scroller = _ScrollingRows(self.options_tab)
+        scroller.pack(fill="both", expand=True)
+        tab = scroller.rows
         self._label(tab, "日本节点自动选择", heading=True).pack(anchor="w")
-        self._label(tab, "按需分流启动时选择测速通过且延迟最低的日本节点。每 60 秒复测当前节点和部分备选节点，连接异常或备选明显更快时自动切换。",
-                    wraplength=480).pack(anchor="w", pady=(8, 12))
+        self.watch_hint = self._label(
+            tab, "按需分流优先选择延迟最低的可用日本节点。\n每 60 秒复测当前和部分备选节点，连接异常或备选明显更快时自动切换。")
+        self.watch_hint.pack(anchor="w", pady=(6, 10))
         form = ttk.Frame(tab, style="Preferences.TFrame")
         form.pack(fill="x")
-        for row, (text, variable, note) in enumerate((
-            ("测速超时", self.timeout, "1,000 至 30,000 毫秒"),
-            ("沿用上次节点", self.sticky, "仅兼容模式，延迟不高于此值时沿用"),
+        self.timing_entries = []
+        self.timing_hints = []
+        for row, (text, variable, low, high, note) in enumerate((
+            ("测速超时", self.timeout, 1000, 30000, "1,000 – 30,000"),
+            ("沿用上次节点", self.sticky, 100, 60000, "兼容模式上限"),
         )):
             self._label(form, text).grid(row=row, column=0, sticky="w", pady=7)
-            ttk.Entry(form, textvariable=variable, width=8).grid(row=row, column=1, padx=10)
+            entry = ttk.Entry(form, textvariable=variable, width=8)
+            entry.grid(row=row, column=1, padx=10)
+            self.timing_entries.append((entry, text, low, high))
             self._label(form, "ms").grid(row=row, column=2, padx=(0, 14))
-            self._label(form, note, wraplength=240).grid(row=row, column=3, sticky="w")
+            hint = self._label(form, note)
+            hint.grid(row=row, column=3, sticky="w")
+            self.timing_hints.append(hint)
         if win_tray.available():
-            tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=18)
+            tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=12)
             self._label(tab, "系统托盘", heading=True).pack(anchor="w")
             ttk.Checkbutton(tab, variable=self.close_to_tray, style="Preferences.TCheckbutton",
                             text="关闭或最小化窗口时收进系统托盘").pack(anchor="w", pady=(10, 5))
-            self._label(tab, "右键点击托盘图标，选择「退出 FLY」即可完全退出。").pack(anchor="w")
+            self._label(tab, "右键点击托盘图标，选择「退出 FLY」。").pack(anchor="w")
+        scroller.bind_fields()
 
     def browse(self, pid):
         p = filedialog.askopenfilename(parent=self, filetypes=[("Windows 可执行文件", "*.exe"), ("所有文件", "*.*")])
@@ -215,18 +365,23 @@ class SettingsWindow(tk.Toplevel):
             self.exe_vars[pid].set(p)
 
     def save(self):
-        try:
-            timeout = int(self.timeout.get().strip())
-            sticky = int(self.sticky.get().strip())
-            if not 1000 <= timeout <= 30000 or not 100 <= sticky <= 60000:
-                raise ValueError
-        except ValueError:
-            self.tabs.select(self.options_tab)
-            toast(self, "请设置测速超时为 1000–30000 ms，沿用阈值为 100–60000 ms。", "err")
-            return
+        timings = []
+        for entry, label, low, high in self.timing_entries:
+            try:
+                value = int(entry.get().strip())
+                if not low <= value <= high:
+                    raise ValueError
+            except ValueError:
+                self._select(self.options_tab)
+                entry.focus_set()
+                entry.selection_range(0, "end")
+                toast(self, f"请将{label}设为 {low}–{high} ms。", "err")
+                return
+            timings.append(value)
+        timeout, sticky = timings
         urls = [u.strip() for u in self.sub_text.get("1.0", "end").splitlines() if u.strip()]
         if self.mode.get() == "subscription" and (not urls or not all(map(_valid_http_url, urls))):
-            self.tabs.select(self.source_tab)
+            self._select(self.source_tab)
             self.sub_text.focus_set()
             toast(self, "请填写有效的 HTTP 或 HTTPS 订阅链接，每行一个。", "err")
             return
@@ -235,7 +390,8 @@ class SettingsWindow(tk.Toplevel):
             value = var.get().strip()
             name = Path(value).name if value else ""
             if any(ch in name for ch in (",", "#", "\n", "\r")):
-                self.tabs.select(self.exe_tab)
+                self._select(self.exe_tab)
+                self.exe_entries[pid].focus_set()
                 toast(self, f"可执行文件名含分流规则不允许的字符：{name}", "err")
                 return
             values[pid] = value
@@ -254,69 +410,73 @@ class SettingsWindow(tk.Toplevel):
 
         update_app_settings(self.paths, mutator=mutate)
         self.on_saved()
-        toast(self.master, "设置已保存。", "ok")
-        self.destroy()
 
 
 class CustomSitesWindow(tk.Toplevel):
     def __init__(self, master, paths, on_saved):
         super().__init__(master)
         self.paths = paths
-        self.title("FLY - 添加/管理加速网站")
-        self.geometry("640x520")
+        self.title("FLY · 自定义网站")
+        _size_dialog(self, master, 640, 520)
         style_toplevel(self)
         self.on_saved = on_saved
 
-        f = ttk.Frame(self, padding=14)
+        f = ttk.Frame(self, padding=16)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="添加要加速的网站", font=FONTS["h3"]).pack(anchor="w")
-        ttk.Label(
-            f,
-            text="粘贴网址（或直接填域名），自动生成分流配置并出现在主界面列表；只保存在本机，不会上传。",
-            wraplength=600,
-        ).pack(anchor="w", pady=(4, 8))
+        ttk.Label(f, text="输入网址或域名，自动创建本地分流规则。", foreground=C["subtext"]).pack(
+            anchor="w", pady=(4, 12))
 
         form = ttk.Frame(f)
         form.pack(fill="x")
-        ttk.Label(form, text="网址").pack(side="left")
+        form.columnconfigure(1, weight=1)
+        ttk.Label(form, text="网址").grid(row=0, column=0, sticky="w", padx=(0, 10))
         self.url_var = tk.StringVar()
-        ttk.Entry(form, textvariable=self.url_var).pack(side="left", fill="x", expand=True, padx=(8, 12))
-        ttk.Label(form, text="名称(可选)").pack(side="left")
+        url = ttk.Entry(form, textvariable=self.url_var, width=10)
+        url.grid(row=0, column=1, columnspan=2, sticky="ew")
+        ttk.Label(form, text="名称（可选）").grid(row=1, column=0, sticky="w", padx=(0, 10))
         self.name_var = tk.StringVar()
-        ttk.Entry(form, textvariable=self.name_var, width=16).pack(side="left", padx=(8, 12))
-        ttk.Button(form, text="添加", style="Accent.TButton", command=self.add_site).pack(side="left")
-
-        ttk.Label(f, text="我的加速网站：", font=FONTS["ui_b"]).pack(anchor="w", pady=(14, 4))
-        self.listf = ttk.Frame(f)
-        self.listf.pack(fill="both", expand=True)
-        self.refresh_list()
+        name = ttk.Entry(form, textvariable=self.name_var, width=10)
+        name.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(8, 0))
+        ttk.Button(form, text="添加", style="Accent.TButton", width=6,
+                   command=self.add_site).grid(row=1, column=2, pady=(8, 0))
+        for entry in (url, name):
+            entry.bind("<Return>", lambda event: self.add_site())
+        url.focus_set()
 
         bottom = ttk.Frame(f)
-        bottom.pack(fill="x", pady=(10, 0))
-        ttk.Label(bottom, text="站点由第三方运营，请遵守所在地法律与站点条款。", foreground="#888").pack(
-            side="left"
-        )
-        ttk.Button(bottom, text="高级编辑 (JSON)...", command=self.open_json_editor).pack(side="right")
+        bottom.pack(side="bottom", fill="x", pady=(12, 0))
+        ttk.Button(bottom, text="编辑 JSON", width=10, command=self.open_json_editor).pack(side="right")
+        ttk.Label(bottom, text="规则仅保存在本机。", foreground=C["subtext"]).pack(side="left")
+        ttk.Label(f, text="我的加速网站", font=FONTS["ui_b"]).pack(anchor="w", pady=(16, 8))
+        self.sites = _ScrollingRows(f)
+        self.sites.pack(fill="both", expand=True)
+        self.listf = self.sites.rows
+        self.refresh_list()
 
     def refresh_list(self):
         for child in self.listf.winfo_children():
             child.destroy()
         self.customs = load_custom_profiles(self.paths)
         if not self.customs:
-            ttk.Label(self.listf, text="（还没有添加过网站）", foreground="#888").pack(anchor="w")
+            ttk.Label(self.listf, text="尚未添加网站", background=C["card"],
+                      foreground=C["subtext"]).pack(padx=12, pady=16)
         for p in self.customs:
-            row = ttk.Frame(self.listf)
-            row.pack(fill="x", pady=2)
-            ttk.Label(row, text=p["name"], width=24).pack(side="left")
-            ttk.Label(row, text=" / ".join(p.get("domains", [])[:3]), foreground="#888").pack(
-                side="left", padx=(6, 0)
-            )
+            row = ttk.Frame(self.listf, style="Preferences.TFrame", padding=(12, 8))
+            row.pack(fill="x")
             ttk.Button(
                 row,
                 text="删除",
                 width=6,
                 command=lambda pid=p["id"], name=p["name"]: self.remove_site(pid, name),
             ).pack(side="right")
+            ttk.Label(row, text=p["name"], background=C["card"], font=FONTS["ui_b"]).pack(
+                fill="x", padx=(0, 10))
+            targets = p.get("domains") or p.get("processes") or [p["id"]]
+            ttk.Label(row, text=" / ".join(targets[:3]), background=C["card"],
+                      foreground=C["subtext"], font=FONTS["small"]).pack(fill="x", padx=(0, 10))
+            tk.Frame(self.listf, height=1, bg=C["border"]).pack(fill="x", padx=12)
+        self.sites.bind_fields()
 
     def add_site(self):
         try:
@@ -381,20 +541,28 @@ class CustomProfilesWindow(tk.Toplevel):
     def __init__(self, master, paths, on_saved):
         super().__init__(master)
         self.paths = paths
-        self.title("FLY - 本地自定义配置")
-        self.geometry("780x650")
+        self.title("FLY · 本地自定义配置")
+        _size_dialog(self, master, 780, 650)
         style_toplevel(self)
         self.on_saved = on_saved
         f = ttk.Frame(self, padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="本地 JSON 配置编辑器", font=FONTS["h3"]).pack(anchor="w")
-        ttk.Label(
-            f,
-            text="内容保存在 private\\custom_profiles.json，永远不会被提交。domains / processes / ip_cidrs / ports 只写你明确要代理的流量；注意 ports 是全系统级按端口匹配（如填 443 等于全部 HTTPS），请谨慎使用。",
-            wraplength=740,
-        ).pack(anchor="w", pady=(4, 8))
+        note = ttk.Label(f, foreground=C["subtext"], wraplength=340,
+                         text="保存在 private\\custom_profiles.json。\n兼容模式下，端口规则对所有应用生效，请谨慎填写。")
+        note.pack(fill="x", pady=(4, 8))
+        f.bind("<Configure>", lambda e: note.configure(wraplength=max(200, e.width - 32)))
+        row = ttk.Frame(f)
+        row.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(row, text="保存本地配置", style="Accent.TButton", command=self.save).pack(side="right")
+        view = ttk.Frame(f)
+        view.pack(fill="both", expand=True)
+        view.columnconfigure(0, weight=1)
+        view.rowconfigure(0, weight=1)
         self.text = tk.Text(
-            f,
+            view,
+            width=1,
+            height=1,
             wrap="none",
             font=FONTS["mono"],
             relief="flat",
@@ -406,7 +574,12 @@ class CustomProfilesWindow(tk.Toplevel):
             padx=10,
             pady=8,
         )
-        self.text.pack(fill="both", expand=True)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(view, orient="vertical", command=self.text.yview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(view, orient="horizontal", command=self.text.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.text.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
         current = {
             "profiles": [
                 {k: v for k, v in p.items() if k not in ("source", "invalid_values")}
@@ -416,9 +589,6 @@ class CustomProfilesWindow(tk.Toplevel):
         if not current["profiles"]:
             current = self.TEMPLATE
         self.text.insert("1.0", json.dumps(current, ensure_ascii=False, indent=2))
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Button(row, text="保存本地配置", style="Accent.TButton", command=self.save).pack(side="right")
 
     def save(self):
         try:
