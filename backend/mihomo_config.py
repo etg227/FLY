@@ -2,6 +2,7 @@ from pathlib import Path
 import hashlib, re
 from .config import (Paths, _clean_rule_values, copy_local_provider, load_app_settings,
                      load_node_source, load_profile_rules, needs_tun, profile_has_effect)
+from .selective import SelectivePlan
 from .subscription import provider_cache_name, select_usable_subscriptions
 
 def q(v): return "'" + str(v).replace("'", "''") + "'"
@@ -50,10 +51,11 @@ def _safe_processes(values, log):
         log(f"[RULE] 进程名 {value!r} 含不安全字符，已忽略。")
     return ok
 
-def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False, cancel_event=None):
+def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False, cancel_event=None,
+                         *, selective: SelectivePlan | None = None):
     """Build one Mihomo instance for any number of routing profiles.
 
-    Safety invariants:
+    Selective TUN uses only app identities and browser domains. Both modes:
     - unmatched traffic ends at MATCH,DIRECT;
     - local/private networks are always DIRECT;
     - full-browser profiles use TUN process matching rather than IN-PORT.
@@ -75,9 +77,137 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False,
     home = paths.runtime / "mihomo"
     home.mkdir(parents=True, exist_ok=True)
 
+    if selective is not None:
+        if SelectivePlan.compile(profiles, settings) != selective:
+            raise RuntimeError("分流规则或端口已变化，请刷新配置后重试。")
+        lines = _selective_options(settings, selective)
+        direct = ["DST-PORT,53,DIRECT", "DST-PORT,853,DIRECT", *PRIVATE_DIRECT_RULES,
+                  "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"]
+        rules = [f"  - {rule}" for rule in (*direct, *selective.rules(BROWSER_PROCESSES))] + [""]
+    else:
+        lines, rules = _compatibility_options(settings, profile_ids, profiles, log)
+
+    provider_options = [
+        "    health-check:",
+        "      enable: true",
+        "      url: https://www.gstatic.com/generate_204",
+        "      interval: 300",
+        "      timeout: 5000",
+        "      lazy: true",
+    ]
+    if selective is not None:
+        # A proxy provider can include a DIRECT pseudo-node named "Japan".
+        provider_options = ["    exclude-type: 'direct|reject|pass'"] + provider_options
+    mode = str(source.get("mode","file")).strip().lower()
+    lines += ["proxy-providers:"]
+    provider_names = []
+    sensitive_urls = []
+    if mode == "subscription":
+        provider_dir = home / "provider"
+        provider_dir.mkdir(parents=True, exist_ok=True)
+        usable = select_usable_subscriptions(source.get("subscription_urls", []), provider_dir, log,
+                                             cancel_event=cancel_event)
+        if not usable:
+            raise RuntimeError("所有订阅都无法访问且没有本地缓存，请检查网络或订阅链接。")
+        for i, u in enumerate(usable, 1):
+            name = f"USER{i}"
+            prefix = f"[S{i}] "
+            provider_names.append(name)
+            sensitive_urls.append(u)
+            lines += [
+                f"  {name}:",
+                "    type: http",
+                f"    url: {q(u)}",
+                f"    path: ./provider/{provider_cache_name(u)}",
+                "    interval: 3600",
+                "    override:",
+                f"      additional-prefix: {q(prefix)}",
+            ] + provider_options
+    else:
+        copy_local_provider(paths, home)
+        provider_names = ["USER"]
+        lines += ["  USER:", "    type: file", "    path: ./provider/nodes.yaml"] + provider_options
+
+    lines += [
+        "",
+        "proxy-groups:",
+        "  - name: FLY-JP",
+        "    type: select",
+        "    proxies:",
+        "      - REJECT",
+        "    use:",
+    ]
+    lines += [f"      - {n}" for n in provider_names]
+    lines += ["", "rules:"]
+    lines.extend(rules)
+
+    cfg = home / "config.yaml"
+    config_text = "\n".join(lines)
+    config_bytes = config_text.encode("utf-8")
+    config_digest = hashlib.sha256(config_bytes).hexdigest()
+    # Write exact bytes instead of text mode so Windows cannot translate LF
+    # to CRLF between the in-memory digest and the locked launch file.
+    cfg.write_bytes(config_bytes)
+    if with_digest:
+        return home, cfg, sensitive_urls, config_digest
+    return home, cfg, sensitive_urls
+
+def _common_options(settings):
+    return [
+        "allow-lan: false",
+        "bind-address: 127.0.0.1",
+        "mode: rule",
+        "log-level: warning",
+        "ipv6: true",
+        "unified-delay: true",
+        "tcp-concurrent: true",
+        "keep-alive-interval: 30",
+        f"external-controller: 127.0.0.1:{settings['controller_port']}",
+        f"secret: {q(settings['api_secret'])}",
+        "find-process-mode: always",
+        "",
+        "profile:",
+        "  store-selected: false",
+    ]
+
+
+def _selective_options(settings, plan):
+    # On Windows, dns-hijack alone does not prevent auto-route from setting
+    # DNS servers on the virtual adapter. The pinned core supports dns-mode.
+    lines = [
+        *_common_options(settings),
+        "  store-fake-ip: false",
+        "dns:",
+        "  enable: false",
+        "tun:",
+        "  enable: true",
+        "  stack: system",
+        "  auto-route: true",
+        "  auto-detect-interface: true",
+        "  strict-route: false",
+        "  dns-mode: disabled",
+        "  dns-hijack: []",
+        "",
+    ]
+    if plan.domains:
+        # Read the destination hostname only when website profiles are active.
+        # Preserve the original IP even on unmatched, direct connections.
+        lines += [
+            "sniffer:",
+            "  enable: true",
+            "  parse-pure-ip: true",
+            "  override-destination: false",
+            "  sniff:",
+            "    TLS: {ports: [443, 8443], override-destination: false}",
+            "    HTTP: {ports: [80, 8080], override-destination: false}",
+            "    QUIC: {ports: [443, 8443], override-destination: false}",
+            "",
+        ]
+    return lines
+
+
+def _compatibility_options(settings, profile_ids, profiles, log):
     mixed = int(settings["mixed_port"])
-    ctrl = int(settings["controller_port"])
-    secret = str(settings["api_secret"]).strip()
 
     configured_processes = []
     for pid, profile in zip(profile_ids, profiles):
@@ -98,20 +228,7 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False,
 
     lines = [
         f"mixed-port: {mixed}",
-        "allow-lan: false",
-        "bind-address: 127.0.0.1",
-        "mode: rule",
-        "log-level: warning",
-        "ipv6: true",
-        "unified-delay: true",
-        "tcp-concurrent: true",
-        "keep-alive-interval: 30",
-        f"external-controller: 127.0.0.1:{ctrl}",
-        f"secret: {q(secret)}",
-        "find-process-mode: always",
-        "",
-        "profile:",
-        "  store-selected: false",
+        *_common_options(settings),
         "  store-fake-ip: true",
         "",
         "dns:",
@@ -157,57 +274,7 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False,
     else:
         lines += ["tun:", "  enable: false", ""]
 
-    health_check = [
-        "    health-check:",
-        "      enable: true",
-        "      url: https://www.gstatic.com/generate_204",
-        "      interval: 300",
-        "      timeout: 5000",
-        "      lazy: true",
-    ]
-    mode = str(source.get("mode","file")).strip().lower()
-    lines += ["proxy-providers:"]
-    provider_names = []
-    sensitive_urls = []
-    if mode == "subscription":
-        provider_dir = home / "provider"
-        provider_dir.mkdir(parents=True, exist_ok=True)
-        usable = select_usable_subscriptions(source.get("subscription_urls", []), provider_dir, log,
-                                             cancel_event=cancel_event)
-        if not usable:
-            raise RuntimeError("所有订阅都无法访问且没有本地缓存，请检查网络或订阅链接。")
-        for i, u in enumerate(usable, 1):
-            name = f"USER{i}"
-            prefix = f"[S{i}] "
-            provider_names.append(name)
-            sensitive_urls.append(u)
-            lines += [
-                f"  {name}:",
-                "    type: http",
-                f"    url: {q(u)}",
-                f"    path: ./provider/{provider_cache_name(u)}",
-                "    interval: 3600",
-                "    override:",
-                f"      additional-prefix: {q(prefix)}",
-            ] + health_check
-    else:
-        copy_local_provider(paths, home)
-        provider_names = ["USER"]
-        lines += ["  USER:", "    type: file", "    path: ./provider/nodes.yaml"] + health_check
-
-    lines += [
-        "",
-        "proxy-groups:",
-        "  - name: FLY-JP",
-        "    type: select",
-        "    proxies:",
-        "      - REJECT",
-        "    use:",
-    ]
-    lines += [f"      - {n}" for n in provider_names]
-    lines += ["", "rules:"]
     rules_start = len(lines)
-
     for rule in PRIVATE_DIRECT_RULES:
         lines.append(f"  - {rule}")
 
@@ -251,16 +318,8 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False,
             "请检查自定义配置里的 domains / keywords / ip_cidrs / ports / processes。"
         )
 
-    cfg = home / "config.yaml"
-    config_text = "\n".join(lines)
-    config_bytes = config_text.encode("utf-8")
-    config_digest = hashlib.sha256(config_bytes).hexdigest()
-    # Write exact bytes instead of text mode so Windows cannot translate LF
-    # to CRLF between the in-memory digest and the locked launch file.
-    cfg.write_bytes(config_bytes)
-    if with_digest:
-        return home, cfg, sensitive_urls, config_digest
-    return home, cfg, sensitive_urls
+    return lines[:rules_start], lines[rules_start:]
+
 
 def redact_runtime_config(cfg: Path, sensitive_urls):
     """Remove subscription credentials from the diagnostic copy on disk.

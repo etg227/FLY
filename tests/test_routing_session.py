@@ -23,7 +23,6 @@ class SessionTests(unittest.TestCase):
         self.running = threading.Event()
         self.events = []
         self.session = RoutingSession(self.paths, self.core, self.proxy, mock.Mock(), self.emit)
-        self.session._make_selector = mock.Mock(return_value=self.selector)
         self.profiles = {"one": {"name": "One", "id": "one", "latency_test_urls": ["https://one.jp/"]}}
 
     def emit(self, session, event, data):
@@ -32,6 +31,7 @@ class SessionTests(unittest.TestCase):
             self.running.set()
 
     def start(self, selected=("one",), tun=False):
+        self.session._make_selector = mock.Mock(return_value=self.selector)
         self.worker = threading.Thread(
             target=self.session.run, args=(self.profiles, selected, tun, tun), daemon=True
         )
@@ -118,6 +118,41 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(required, ["https://one.jp/"])
         self.assertEqual(optional, ["https://mine/"])
 
+    def test_selective_all_rules_probe_cost_is_independent_of_site_count(self):
+        settings = load_app_settings(self.paths)
+        selected = [{"source": "builtin", "latency_test_urls": [f"https://{n}.example/"]}
+                    for n in range(50)]
+        selected.insert(0, {"source": "custom", "latency_test_urls": ["https://private.example/"]})
+        self.session.selective = object()
+        selector = self.session._make_selector(settings, selected)
+        selector.api.delay = mock.Mock(return_value=50)
+        self.assertEqual(selector.measure("Japan"), 50)
+        selector.api.delay.assert_called_once_with(
+            "Japan", settings["latency_test_url"], settings["latency_timeout_ms"])
+        self.assertEqual(selector.optional_urls, [])
+        selector.api.delay.reset_mock()
+        selector.api.delay.side_effect = [TimeoutError(), 100]
+        self.assertEqual(selector.measure("Japan"), 100)
+        self.assertEqual([call.args[1] for call in selector.api.delay.call_args_list],
+                         [settings["latency_test_url"], "https://0.example/"])
+
+    def test_selective_fallback_is_never_a_private_custom_site(self):
+        self.session.selective = object()
+        selector = self.session._make_selector(load_app_settings(self.paths), [
+            {"source": "custom", "latency_test_urls": ["https://private.example/"]},
+        ])
+        self.assertIsNone(selector.fallback_url)
+        self.assertFalse(selector.optional_urls)
+
+    def test_selective_single_service_and_legacy_require_service_probe(self):
+        settings = load_app_settings(self.paths)
+        targets = [self.profiles["one"], {"latency_test_urls": ["https://two.jp/"]}]
+        for selective, selected in [(None, targets), (object(), targets[:1])]:
+            self.session.selective = selective
+            selector = self.session._make_selector(settings, selected)
+            self.assertIsNone(selector.fallback_url)
+            self.assertEqual(selector.required_urls, [p["latency_test_urls"][0] for p in selected])
+
 
 try:
     import main
@@ -181,7 +216,9 @@ class UiLifecycleTests(unittest.TestCase):
                 mock.patch.object(main.CoreManager, "cleanup_orphans"),
             ):
                 app = main.FlyApp(root)
-                self.assertFalse(app.profile_vars["spotify"].get())
+                self.assertTrue(app.profile_vars["spotify"].get())
+                for var in app.profile_vars.values():
+                    var.set(False)
                 app.profile_vars["spotify"].set(True)
                 self.assertIn("Spotify", app.selection_var.get())
                 app.show_page("profiles", animate=False)

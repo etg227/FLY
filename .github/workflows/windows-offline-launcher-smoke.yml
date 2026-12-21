@@ -89,7 +89,7 @@ jobs:
 
             $archive=Join-Path $dir "core\mihomo-verified.zip"
             $hash=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            if($hash -ne "d89c9bd746e8aacff89b2edf674813e25e8bd2dc565f4e12dc3b4526dd2b3177"){
+            if($hash -ne "41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962"){
               throw "embedded Mihomo trust anchor hash mismatch: $hash"
             }
 

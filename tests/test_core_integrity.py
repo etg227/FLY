@@ -40,10 +40,10 @@ class TrustConstantTests(unittest.TestCase):
             self.assertEqual(m.group(1),expected)
 
     def test_pinned_archive_is_exact_v1_asset(self):
-        self.assertEqual(ci.CORE_VERSION,"v1.19.31")
-        self.assertEqual(ci.CORE_ASSET_NAME,"mihomo-windows-amd64-v1-v1.19.31.zip")
+        self.assertEqual(ci.CORE_VERSION,"v1.19.35")
+        self.assertEqual(ci.CORE_ASSET_NAME,"mihomo-windows-amd64-v1-v1.19.35.zip")
         self.assertEqual(ci.CORE_ZIP_SHA256,
-            "d89c9bd746e8aacff89b2edf674813e25e8bd2dc565f4e12dc3b4526dd2b3177")
+            "41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962")
         self.assertEqual(ci.MIRRORS,[""])
 
 class InstallerTests(unittest.TestCase):

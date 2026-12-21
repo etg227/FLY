@@ -11,9 +11,9 @@ import hashlib, io, os, tempfile, time, urllib.request, zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-CORE_VERSION = "v1.19.31"
-CORE_ASSET_NAME = "mihomo-windows-amd64-v1-v1.19.31.zip"
-CORE_ZIP_SHA256 = "d89c9bd746e8aacff89b2edf674813e25e8bd2dc565f4e12dc3b4526dd2b3177"
+CORE_VERSION = "v1.19.35"
+CORE_ASSET_NAME = "mihomo-windows-amd64-v1-v1.19.35.zip"
+CORE_ZIP_SHA256 = "41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962"
 CORE_DOWNLOAD_URL = (
     f"https://github.com/MetaCubeX/mihomo/releases/download/{CORE_VERSION}/{CORE_ASSET_NAME}"
 )

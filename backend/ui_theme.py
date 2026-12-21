@@ -1,7 +1,4 @@
-"""FLY 界面主题与自绘控件（参考 BakaXL 4.0 的布局：左侧导航栏 + 横幅 + 圆角卡片 + 大启动按钮）。
-
-只依赖 tkinter，不引入第三方包，保证离线启动包照常可用。
-"""
+"""FLY 桌面主题和 Tk 控件。"""
 from __future__ import annotations
 import math
 import time
@@ -10,29 +7,14 @@ from tkinter import ttk, font as tkfont
 
 # ---- 配色 ---------------------------------------------------------------
 C = {
-    "bg":        "#F2F4F9",   # 内容区背景
-    "card":      "#FFFFFF",
-    "card_alt":  "#F7F8FC",
-    "border":    "#E2E6EF",
-    "text":      "#1D2333",
-    "subtext":   "#6B7489",
-    "muted":     "#9AA2B4",
-    "accent":    "#3D7BFF",
-    "accent_hi": "#5A8FFF",
-    "accent_lo": "#2F67E0",
-    "accent_bg": "#EAF1FF",
-    "accent2":   "#8E5CFF",   # 横幅渐变终点
-    "nav":       "#161A27",
-    "nav_hi":    "#232838",
-    "nav_sel":   "#2A3044",
-    "nav_text":  "#A9B1C6",
-    "nav_text_sel": "#FFFFFF",
-    "ok":        "#22B573",
-    "warn":      "#F0A020",
-    "err":       "#E5484D",
-    "idle":      "#8A93A6",
-    "log_bg":    "#141824",
-    "log_fg":    "#C9D1E3",
+    "bg": "#F4F7FB", "card": "#FFFFFF", "card_alt": "#EFF4FA", "border": "#DDE5F0",
+    "text": "#152741", "subtext": "#455975", "muted": "#60738E",
+    "accent": "#285BEB", "accent_hi": "#164CD9", "accent_lo": "#143EB2",
+    "accent_bg": "#E9F0FF", "accent2": "#0D9D92", "ink": "#FFFFFF",
+    "nav": "#FFFFFF", "nav_hi": "#F1F5FD", "nav_sel": "#DBE7FF",
+    "nav_text": "#4C5D78", "nav_text_sel": "#174ECE",
+    "ok": "#08795F", "warn": "#99550C", "err": "#BA2944", "idle": "#486184",
+    "log_bg": "#101C30", "log_fg": "#DDE8F8",
 }
 
 FONTS = {}
@@ -65,15 +47,18 @@ def apply_theme(root):
                             "DejaVu Sans Mono", "Noto Sans Mono"], "TkFixedFont")
     icon = _pick(families, ["Segoe Fluent Icons", "Segoe MDL2 Assets"], None)
     FONTS.update({
-        "ui": (ui, 10), "ui_b": (ui, 10, "bold"), "small": (ui, 9),
-        "h1": (ui, 26, "bold"), "h2": (ui, 16, "bold"), "h3": (ui, 12, "bold"),
-        "value": (ui, 13, "bold"), "big": (ui, 15, "bold"), "mono": (mono, 9),
-        "icon": (icon, 13) if icon else (ui, 13), "icon_s": (icon, 11) if icon else (ui, 11),
+        "ui": (ui, -14), "ui_b": (ui, -14, "bold"), "small": (ui, -12),
+        "h1": (ui, -32, "bold"), "h2": (ui, -24, "bold"), "h3": (ui, -17, "bold"),
+        "value": (ui, -20, "bold"), "big": (ui, -22, "bold"), "mono": (mono, -13),
+        "icon": (icon or ui, -18), "icon_s": (icon or ui, -16),
     })
     ICONS.clear(); ICONS.update(_ICON_FLUENT if icon else _ICON_PLAIN)
 
     root.configure(bg=C["bg"])
     root.option_add("*Font", FONTS["ui"])
+    root.option_add("*Text.foreground", C["text"])
+    root.option_add("*Text.insertBackground", C["text"])
+    root.option_add("*Text.selectBackground", C["nav_sel"])
     style = ttk.Style(root)
     try:
         style.theme_use("clam")
@@ -92,11 +77,11 @@ def apply_theme(root):
                                      ("active", C["accent_bg"])],
               foreground=[("disabled", C["muted"])],
               bordercolor=[("active", C["accent"]), ("focus", C["accent"])])
-    style.configure("Accent.TButton", background=C["accent"], foreground="#FFFFFF",
+    style.configure("Accent.TButton", background=C["accent"], foreground=C["ink"],
                     bordercolor=C["accent"])
     style.map("Accent.TButton", background=[("pressed", C["accent_lo"]), ("active", C["accent_hi"])],
-              foreground=[("active", "#FFFFFF")])
-    style.configure("TEntry", fieldbackground=C["card"], bordercolor=C["border"], padding=4)
+              foreground=[("active", C["ink"])])
+    style.configure("TEntry", fieldbackground=C["card"], foreground=C["text"], insertcolor=C["text"], bordercolor=C["border"], padding=5)
     style.map("TEntry", bordercolor=[("focus", C["accent"])], lightcolor=[("focus", C["accent"])])
     for name in ("TCheckbutton", "TRadiobutton"):
         style.configure(name, background=C["bg"], foreground=C["text"],
@@ -110,12 +95,6 @@ def apply_theme(root):
     style.map("Log.Vertical.TScrollbar", background=[("active", "#3A425A")])
 
 
-def autowrap(label, margin=0):
-    """让 Label 的折行宽度跟随自身实际宽度（固定像素在窄窗口下会溢出）。"""
-    label.bind("<Configure>", lambda e: label.configure(wraplength=max(60, e.width - margin)), add="+")
-    return label
-
-
 def style_toplevel(win):
     win.configure(bg=C["bg"])
 
@@ -124,8 +103,10 @@ def style_toplevel(win):
 
 def rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
     r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
-    pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-           x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+    pts = [x1+r, y1, x2-r, y1, x2-r, y1, x2, y1, x2, y1+r, x2, y1+r,
+           x2, y2-r, x2, y2-r, x2, y2, x2-r, y2, x2-r, y2,
+           x1+r, y2, x1+r, y2, x1, y2, x1, y2-r, x1, y2-r,
+           x1, y1+r, x1, y1+r, x1, y1, x1+r, y1]
     return canvas.create_polygon(pts, smooth=True, splinesteps=12, **kw)
 
 
@@ -220,7 +201,7 @@ def tween_color(widget, name, src, dst, duration, apply):
     animate(widget, name, duration, lambda t: apply(_mix(src, dst, t)))
 
 
-def slide_in(frame, distance=40, duration=220):
+def slide_in(frame, distance=12, duration=145):
     """页面从右侧滑入（tkinter 控件不支持半透明，所以用位移代替淡入）。"""
     frame.place(x=distance, y=0, relwidth=1, relheight=1)
     frame.tkraise()
@@ -256,13 +237,6 @@ class Card(tk.Frame):
             self.outline = outline
         self._redraw()
 
-    def fade_to(self, fill, outline, duration=140):
-        f0, o0 = self.fill, self.outline
-        if (f0, o0) == (fill, outline):
-            return
-        animate(self, "colors", duration,
-                lambda t: self.set_colors(fill=_mix(f0, fill, t), outline=_mix(o0, outline, t)))
-
     def _redraw(self, _e=None):
         cv = self._canvas
         w, h = cv.winfo_width(), cv.winfo_height()
@@ -292,15 +266,15 @@ def _recolor(widget, color):
 # ---- 圆角按钮 -----------------------------------------------------------
 
 class RoundButton(tk.Canvas):
-    """自绘圆角按钮，兼容 .configure(state=..., text=...)，可选副标题（BakaXL 式大启动按钮）。
+    """自绘圆角按钮，兼容 .configure(state=..., text=...)，可选副标题。
 
-    busy=True 时禁用态显示为“进行中”：转圈图标 + （主按钮）流光，副标题换成 busy_text。
+    busy=True 时禁用态显示为“进行中”：转圈图标，副标题换成 busy_text。
     """
 
     KINDS = {
-        "accent":    (C["accent"], C["accent_hi"], C["accent_lo"], "#FFFFFF", "#DCE3F5"),
-        "secondary": (C["card"], C["accent_bg"], "#DCE7FF", C["text"], C["card_alt"]),
-        "danger":    (C["card"], "#FDECEC", "#FADADB", C["err"], C["card_alt"]),
+        "accent":    (C["accent"], C["accent_hi"], C["accent_lo"], C["ink"], C["nav_hi"]),
+        "secondary": (C["card"], C["accent_bg"], C["nav_sel"], C["text"], C["card_alt"]),
+        "danger":    ("#FFFFFF", "#FFF0F4", "#FFD9E2", C["err"], C["card_alt"]),
         "ghost":     (C["nav"], C["nav_hi"], C["nav_sel"], C["nav_text"], C["nav"]),
     }
 
@@ -324,7 +298,12 @@ class RoundButton(tk.Canvas):
         self.bind("<Enter>", lambda e: self._set(hover=True))
         self.bind("<Leave>", lambda e: self._set(hover=False, press=False))
         self.bind("<ButtonPress-1>", lambda e: self._set(press=True))
+        self.configure(takefocus=True)
         self.bind("<ButtonRelease-1>", self._release)
+        for event in ("<space>", "<Return>"):
+            self.bind(event, self._activate)
+        for event in ("<FocusIn>", "<FocusOut>"):
+            self.bind(event, lambda _: self._draw())
         self._draw()
 
     @property
@@ -350,6 +329,11 @@ class RoundButton(tk.Canvas):
             self._draw()
         tween_color(self, "fill", self._fill, self._target_fill(), duration, apply)
 
+    def _activate(self, _event):
+        if self._state != "disabled" and self._command:
+            self._command()
+        return "break"
+
     def _release(self, e):
         fire = self._press and self._hover and self._state != "disabled"
         self._set(press=False)
@@ -370,25 +354,11 @@ class RoundButton(tk.Canvas):
         fill = self._fill
         color = C["muted"] if off else fg
         self.delete("all")
-        raised = self._kind == "accent" and not off
-        if raised:
-            rounded_rect(self, 2, 4, w - 2, h, self._radius, fill=_mix(C["accent"], C["bg"], .55), outline="")
-            rounded_rect(self, 1, 1, w - 1, h - 3, self._radius, fill=fill, outline="")
-        else:
-            outline = "" if self._kind == "ghost" else C["border"]
-            rounded_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline=outline)
-        bottom = h - 3 if raised else h - 1
-        if busy and self._kind == "accent":
-            # 流光：一条斜向亮带从左往右扫过，只在圆角之间的直边区域内绘制
-            r = self._radius
-            span = w - 2 * r
-            band = max(24, w // 6)
-            x = r + ((self._phase * 0.9) % 1.0) * (span + band) - band
-            x0, x1 = max(r, x), min(w - r, x + band)
-            if x1 - x0 > 12:
-                self.create_polygon(x0 + 10, 1, x1, 1, x1 - 10, bottom, x0, bottom,
-                                    fill=_mix(fill, "#FFFFFF", .18), outline="")
-        cy = (h - 3) / 2 if raised else h / 2
+        outline = C["border"] if self._kind in ("secondary", "danger") else ""
+        rounded_rect(self, 1, 1, w - 1, h - 1, self._radius, fill=fill, outline=outline)
+        if self.focus_get() is self:
+            rounded_rect(self, 4, 4, w-4, h-4, self._radius-3, fill="", outline=color, dash=(2, 2))
+        cy = h / 2
         label = self._text
         sub = (self._busy_text or self._subtitle) if busy else self._subtitle
         ft = self._font
@@ -406,10 +376,19 @@ class RoundButton(tk.Canvas):
         elif self._icon and not busy:
             iw = 22
             x0 = (w - iw - ft.measure(label)) / 2
-            self.create_text(x0 + iw / 2 - 2, cy, text=ICONS.get(self._icon, ""), fill=color, font=FONTS["icon_s"])
+            cx = x0 + iw / 2 - 2
+            if self._icon == "bolt":
+                self.create_polygon(cx+1, cy-10, cx-7, cy+1, cx-1, cy+1, cx-3, cy+10,
+                                    cx+7, cy-2, cx+1, cy-2, cx+4, cy-10, fill=color, outline="")
+            elif self._icon == "settings":
+                for y, dx in ((cy-4, 3), (cy+4, -3)):
+                    self.create_line(cx-8, y, cx+8, y, fill=color, width=2, capstyle="round")
+                    self.create_oval(cx+dx-2.6, y-2.6, cx+dx+2.6, y+2.6, fill=fill, outline=color, width=2)
+            else:
+                self.create_text(cx, cy, text=ICONS.get(self._icon, ""), fill=color, font=FONTS["icon_s"])
             self.create_text(x0 + iw, cy, text=label, fill=color, font=self._font, anchor="w")
         else:
-            self.create_text(w / 2, cy, text=label, fill=color, font=self._font)
+            self.create_text(w / 2 + (7 if busy else 0), cy, text=label, fill=color, font=self._font)
 
     def configure(self, cnf=None, **kw):
         if cnf:
@@ -444,191 +423,62 @@ class RoundButton(tk.Canvas):
 
 def status_color(text):
     t = text or ""
-    if "加速中" in t:
+    if "加速中" in t or "分流运行中" in t:
         return C["ok"]
     if any(k in t for k in ("异常", "不可用", "失败", "需要修复")):
         return C["err"]
-    if any(k in t for k in ("启动", "检测", "中...", "等待", "校验", "暂时")):
+    if any(k in t for k in ("启动", "检测", "中...", "等待", "校验", "暂时", "正在重试")):
         return C["warn"]
     return C["idle"]
 
 
-class StatusPill(tk.Canvas):
-    """绑定 StringVar 的圆角状态胶囊，颜色随状态文字变化。"""
-
-    def __init__(self, master, variable, bg=None, on_dark=False, **kw):
-        super().__init__(master, bg=bg or _bg_of(master), highlightthickness=0, bd=0, height=30, **kw)
-        self.var, self.on_dark = variable, on_dark
-        self._font = tkfont.Font(root=self, font=FONTS["ui_b"])
-        self._trace = variable.trace_add("write", lambda *_: self._draw())
-        self.bind("<Destroy>", self._untrace)
-        self._draw()
-
-    def _untrace(self, _e=None):
-        try:
-            self.var.trace_remove("write", self._trace)
-        except (tk.TclError, ValueError):
-            pass
-
-    def _draw(self):
-        try:
-            text = self.var.get()
-        except tk.TclError:
-            return
-        color = status_color(text)
-        w = self._font.measure(text) + 40
-        self.configure(width=w)
-        self.delete("all")
-        fill = "#FFFFFF" if self.on_dark else _mix(color, "#FFFFFF", .86)
-        rounded_rect(self, 1, 1, w - 1, 29, 14, fill=fill, outline="")
-        halo = self.create_oval(17, 15, 17, 15, outline="", fill="")
-        dot = self.create_oval(13, 11, 21, 19, fill=color, outline="")
-        # 加速中：慢速呼吸 + 扩散光圈；进行中（启动/检测等）：快速闪烁；其余静止
-        if color in (C["ok"], C["warn"]):
-            period = 1.8 if color == C["ok"] else 0.8
-
-            def pulse(elapsed):
-                k = (elapsed % period) / period
-                if color == C["ok"]:
-                    r = 4 + 7 * k
-                    self.coords(halo, 17 - r, 15 - r, 17 + r, 15 + r)
-                    self.itemconfigure(halo, fill=_mix(color, fill, .45 + .55 * k))
-                else:
-                    self.itemconfigure(dot, fill=_mix(color, fill, .6 * (0.5 + 0.5 * math.cos(k * 2 * math.pi))))
-            loop(self, "pulse", pulse, 33)
-        else:
-            stop_anim(self, "pulse")
-        self.create_text(28, 15, text=text, anchor="w", font=FONTS["ui_b"],
-                         fill=C["text"] if self.on_dark else _mix(color, "#000000", .25))
+def paper_plane(cv, x, y, scale=1.):
+    """Folded paper mark, drawn at the display scale."""
+    for color, points in (
+        ("#163795", (12, 20, 13, 33, 22, 25, 35, 3)),
+        ("#5D9BFF", (0, 15, 37, 0, 12, 20)),
+        ("#2456E5", (15, 22, 37, 0, 30, 36)),
+        ("#BBDEFF", (15, 22, 37, 0, 20, 23)),
+    ):
+        cv.create_polygon(*(n * scale + (x if i % 2 == 0 else y) for i, n in enumerate(points)),
+                          fill=color, outline="")
 
 
-# ---- 横幅 ---------------------------------------------------------------
+class NavItem(tk.Canvas):
+    """Top navigation with a persistent current-page marker."""
 
-class Hero(tk.Canvas):
-    """渐变横幅（BakaXL 首页的大背景区）。右上角可放状态胶囊。"""
-
-    def __init__(self, master, title, subtitle, badge="", height=170, **kw):
-        super().__init__(master, bg=_bg_of(master), highlightthickness=0, bd=0, height=height, **kw)
-        self.title, self.subtitle, self.badge = title, subtitle, badge
-        self._title_font = tkfont.Font(root=self, font=FONTS["h1"])
-        self._badge_font = tkfont.Font(root=self, font=FONTS["small"])
-        self._node_font = tkfont.Font(root=self, font=FONTS["h3"])
-        self._pending_draw = None
-        self.bind("<Configure>", self._schedule_draw)
-        self._overlay = []
-        self._side = None
-
-    def _schedule_draw(self, *_):
-        if self._pending_draw is None:
-            self._pending_draw = self.after_idle(self._draw)
-
-    def bind_side(self, label, value_var, sub_label, sub_var):
-        """右侧信息块（当前节点 / 延迟），跟随 StringVar 实时重画。"""
-        self._side = (label, value_var, sub_label, sub_var)
-        for var in (value_var, sub_var):
-            var.trace_add("write", self._schedule_draw)
-        self._draw()
-
-    def place_widget(self, widget, relx_right=24, y=22):
-        self._overlay.append((widget, relx_right, y))
-        self._draw()
-
-    def _draw(self):
-        self._pending_draw = None
-        w, h = self.winfo_width(), self.winfo_height()
-        if w < 10:
-            return
-        self.delete("all")
-        steps = max(2, w // 3)
-        for i in range(steps):
-            x0 = i * w / steps
-            x1 = (i + 1) * w / steps + 1
-            self.create_rectangle(x0, 0, x1, h, outline="",
-                                  fill=_mix(C["accent"], C["accent2"], i / (steps - 1)))
-        # 装饰圆环
-        for cx, cy, r, t in ((w - 90, -10, 130, .82), (w - 230, h + 30, 90, .86)):
-            self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=_mix(C["accent2"], "#FFFFFF", t - .4),
-                             width=2)
-            self.create_oval(cx - r + 26, cy - r + 26, cx + r - 26, cy + r - 26, outline="",
-                             fill=_mix(_mix(C["accent"], C["accent2"], min(1, cx / w)), "#FFFFFF", .12))
-        # 圆角遮罩
-        bg, r = self.cget("bg"), 14
-        for (cx, cy, sx, sy) in ((0, 0, 1, 1), (w, 0, -1, 1), (0, h, 1, -1), (w, h, -1, -1)):
-            pts = [cx, cy]
-            for k in range(0, 91, 10):
-                a = math.radians(k)
-                pts += [cx + sx * (r - r * math.cos(a)), cy + sy * (r - r * math.sin(a))]
-            self.create_polygon(pts, fill=bg, outline=bg)
-        self.create_text(32, 46, text=self.title, anchor="w", fill="#FFFFFF", font=FONTS["h1"])
-        if self.badge:
-            ft = self._badge_font
-            tw = self._title_font.measure(self.title)
-            bx = 32 + tw + 14
-            bw = ft.measure(self.badge) + 18
-            rounded_rect(self, bx, 34, bx + bw, 58, 11, fill=_mix(C["accent"], "#FFFFFF", .25), outline="")
-            self.create_text(bx + bw / 2, 46, text=self.badge, fill="#FFFFFF", font=FONTS["small"])
-        side_w = 270 if self._side else 0
-        self.create_text(32, 84, text=self.subtitle, anchor="nw", fill=_mix("#FFFFFF", C["accent"], .12),
-                         font=FONTS["ui"], width=max(200, w - 64 - side_w))
-        if self._side:
-            label, var, sub_label, sub_var = self._side
-            try:
-                value, sub = var.get(), sub_var.get()
-            except tk.TclError:
-                value, sub = "-", "-"
-            ft = self._node_font
-            if ft.measure(value) > side_w - 20:
-                while len(value) > 1 and ft.measure(value + "…") > side_w - 20:
-                    value = value[:-1]
-                value += "…"
-            x = w - 26
-            soft = _mix("#FFFFFF", C["accent2"], .2)
-            self.create_text(x, 62, text=label, anchor="ne", fill=soft, font=FONTS["small"])
-            self.create_text(x, 80, text=value, anchor="ne", fill="#FFFFFF", font=FONTS["h3"])
-            self.create_text(x, 108, text=f"{sub_label} {sub}", anchor="ne", fill=soft, font=FONTS["ui"])
-        for widget, right, y in self._overlay:
-            self.create_window(w - right, y, window=widget, anchor="ne")
-
-
-# ---- 侧边导航 -----------------------------------------------------------
-
-class NavItem(tk.Frame):
-    def __init__(self, master, icon, text, command):
-        super().__init__(master, bg=C["nav"], cursor="hand2")
-        self.command, self.selected = command, False
-        self.bar = tk.Frame(self, bg=C["nav"], width=3, height=22)
-        self.bar.pack(side="left", padx=(8, 0))
-        self.ic = tk.Label(self, text=ICONS.get(icon, ""), font=FONTS["icon"], bg=C["nav"],
-                           fg=C["nav_text"], width=2)
-        self.ic.pack(side="left", padx=(10, 6), pady=10)
-        self.lb = tk.Label(self, text=text, font=FONTS["ui"], bg=C["nav"], fg=C["nav_text"], anchor="w")
-        self.lb.pack(side="left", fill="x", expand=True)
-        for w in (self, self.ic, self.lb, self.bar):
-            w.bind("<Enter>", lambda e: self._paint(True))
-            w.bind("<Leave>", lambda e: self._paint(False))
-            w.bind("<Button-1>", lambda e: self.command())
+    def __init__(self, master, text, command):
+        super().__init__(master, bg=C["nav"], width=92 if len(text) > 2 else 70,
+                         height=68, bd=0, highlightthickness=0, takefocus=True, cursor="hand2")
+        self.text = text
+        self.selected = self.hover = False
+        for event in ("<Button-1>", "<space>", "<Return>"):
+            self.bind(event, lambda _: command())
+        self.bind("<Enter>", lambda _: self._paint(True))
+        self.bind("<Leave>", lambda _: self._paint(False))
+        for event in ("<Configure>", "<FocusIn>", "<FocusOut>"):
+            self.bind(event, lambda _: self._paint(self.hover))
 
     def set_selected(self, value):
         self.selected = value
-        self._paint(False)
+        self._paint(self.hover)
 
     def _paint(self, hover):
-        bg = C["nav_sel"] if self.selected else C["nav_hi"] if hover else C["nav"]
-        fg = C["nav_text_sel"] if self.selected or hover else C["nav_text"]
-        self.ic.configure(fg=C["accent_hi"] if self.selected else fg)
-        self.lb.configure(fg=fg, font=FONTS["ui_b"] if self.selected else FONTS["ui"])
-
-        def apply(color):
-            for w in (self, self.ic, self.lb):
-                w.configure(bg=color)
-            self.bar.configure(bg=C["accent"] if self.selected else color)
-        tween_color(self, "bg", self.cget("bg"), bg, 150, apply)
+        self.hover = hover
+        self.delete("all")
+        w, h = self.winfo_width(), self.winfo_height()
+        if w < 5:
+            return
+        if hover or self.focus_get() is self:
+            rounded_rect(self, 5, 14, w - 5, h - 14, 9, fill=C["nav_hi"],
+                         outline=C["accent"] if self.focus_get() is self else "")
+        self.create_text(w / 2, h / 2, text=self.text,
+                         fill=C["nav_text_sel"] if self.selected else C["nav_text"],
+                         font=FONTS["ui_b" if self.selected else "ui"])
         if self.selected:
-            # 选中指示条从中间“长”出来
-            animate(self.bar, "grow", 200, lambda t: self.bar.configure(height=max(2, round(22 * t))))
+            self.create_line(w / 2 - 15, h - 2, w / 2 + 15, h - 2,
+                             width=3, fill=C["accent"], capstyle="round")
 
-
-# ---- 开关 ---------------------------------------------------------------
 
 class SwitchRow(tk.Frame):
     """开关 + 文字，替代原生复选框；兼容 .configure(text=...)。"""
@@ -637,13 +487,17 @@ class SwitchRow(tk.Frame):
         bg = kw.pop("bg", None) or _bg_of(master)
         super().__init__(master, bg=bg, cursor="hand2", **kw)
         self.var, self.command = variable, command
-        self.sw = tk.Canvas(self, width=40, height=22, bg=bg, highlightthickness=0, bd=0)
+        self.sw = tk.Canvas(self, takefocus=True, width=40, height=22, bg=bg, highlightthickness=0, bd=0)
         self.sw.pack(side="left", padx=(0, 12))
         self.lb = tk.Label(self, text=text, bg=bg, fg=C["text"], font=FONTS["ui"], anchor="w",
                            justify="left", wraplength=640)
         self.lb.pack(side="left", fill="x", expand=True)
         for w in (self, self.sw, self.lb):
             w.bind("<Button-1>", self._toggle)
+        self.sw.bind("<space>", self._toggle)
+        self.sw.bind("<Return>", self._toggle)
+        for event in ("<FocusIn>", "<FocusOut>"):
+            self.sw.bind(event, lambda _: self._draw())
         self._pos = 1.0 if variable.get() else 0.0
         self._trace = variable.trace_add("write", lambda *_: self._slide())
         self.bind("<Destroy>", self._untrace, add="+")
@@ -674,7 +528,8 @@ class SwitchRow(tk.Frame):
     def _draw(self):
         cv, p = self.sw, self._pos
         cv.delete("all")
-        rounded_rect(cv, 1, 1, 39, 21, 10, fill=_mix(C["border"], C["accent"], p), outline="")
+        rounded_rect(cv, 1, 1, 39, 21, 10, fill=_mix("#A9B8CF", C["accent"], p),
+                     outline=C["text"] if cv.focus_get() is cv else "")
         x = 11 + 18 * p
         cv.create_oval(x - 7, 4, x + 7, 18, fill="#FFFFFF", outline="")
 
@@ -696,85 +551,6 @@ def autohide(scrollbar, **pack):
             scrollbar.pack(**pack)
         scrollbar.set(first, last)
     return setter
-
-
-# ---- 分流配置磁贴 -------------------------------------------------------
-
-class ProfileTile(Card):
-    """可勾选的配置卡片：点击任意位置切换 BooleanVar。"""
-
-    def __init__(self, master, name, tags, variable):
-        super().__init__(master, pad=12, radius=10)
-        self.var = variable
-        b = self.body
-        self.box = tk.Canvas(b, width=22, height=22, highlightthickness=0, bd=0, bg=self.fill)
-        self.box.pack(side="left", padx=(0, 10))
-        text = tk.Frame(b, bg=self.fill); text.pack(side="left", fill="x", expand=True)
-        self.name = tk.Label(text, text=name, font=FONTS["ui_b"], bg=self.fill, fg=C["text"], anchor="w")
-        self.name.pack(fill="x")
-        chips = tk.Frame(text, bg=self.fill); chips.pack(fill="x", pady=(3, 0))
-        for tag in tags:
-            chip = tk.Label(chips, text=tag, font=FONTS["small"], bg=C["accent_bg"], fg=C["accent_lo"], padx=6)
-            chip._follow_card = False
-            chip.pack(side="left", padx=(0, 6))
-        self._hover = False
-        self._trace = variable.trace_add("write", lambda *_: self._paint())
-        self.bind("<Destroy>", self._untrace, add="+")
-        self._bind_all(self)
-        self._paint(instant=True)
-
-    def _untrace(self, e):
-        if e.widget is self:
-            try: self.var.trace_remove("write", self._trace)
-            except (tk.TclError, ValueError): pass
-
-    def _bind_all(self, w):
-        w.bind("<Button-1>", self._toggle, add="+")
-        w.bind("<Enter>", lambda e: self._set_hover(True), add="+")
-        w.bind("<Leave>", lambda e: self.after(10, self._check_leave), add="+")
-        w.configure(cursor="hand2")
-        for child in w.winfo_children():
-            self._bind_all(child)
-
-    def _toggle(self, _e=None):
-        self.var.set(not self.var.get())
-
-    def set_colors(self, fill=None, outline=None):
-        super().set_colors(fill=fill, outline=outline)
-        self.box.configure(bg=self.fill)
-
-    def _set_hover(self, value):
-        if value != self._hover:
-            self._hover = value
-            self._paint()
-
-    def _check_leave(self):
-        # 在卡片内部的子控件之间移动也会触发 <Leave>，以指针实际位置为准
-        try:
-            under = self.winfo_containing(*self.winfo_pointerxy())
-        except (tk.TclError, KeyError):
-            under = None
-        me = str(self)
-        if under is None or not (str(under) == me or str(under).startswith(me + ".")):
-            self._set_hover(False)
-
-    def _paint(self, instant=False):
-        try:
-            on = bool(self.var.get())
-        except tk.TclError:
-            return
-        fill = C["accent_bg"] if on else C["card_alt"] if self._hover else C["card"]
-        outline = C["accent"] if on else C["accent_hi"] if self._hover else C["border"]
-        if instant:
-            self.set_colors(fill=fill, outline=outline)
-        else:
-            self.fade_to(fill, outline)
-        self.box.delete("all")
-        if on:
-            rounded_rect(self.box, 1, 1, 21, 21, 6, fill=C["accent"], outline="")
-            self.box.create_line(6, 11, 10, 15, 16, 7, fill="#FFFFFF", width=2, capstyle="round", joinstyle="round")
-        else:
-            rounded_rect(self.box, 1, 1, 21, 21, 6, fill=C["card"], outline=C["muted"])
 
 
 # ---- 通知（替代弹窗） ---------------------------------------------------
@@ -820,7 +596,7 @@ class Toast(tk.Canvas):
         self.configure(height=h + 4)
         rounded_rect(self, 3, 4, self.WIDTH - 1, h + 3, 12, fill=_mix(C["text"], C["bg"], .9), outline="")
         rounded_rect(self, 1, 1, self.WIDTH - 3, h, 12, fill=C["card"], outline=C["border"])
-        self.create_oval(16, h / 2 - 13, 42, h / 2 + 13, fill=_mix(color, "#FFFFFF", .85), outline="")
+        self.create_oval(16, h / 2 - 13, 42, h / 2 + 13, fill=_mix(color, C["nav"], .85), outline="")
         _draw_glyph(self, self.kind, 29, h / 2, color)
         top = (h - (y1 - y0)) / 2
         if title:
@@ -957,13 +733,13 @@ class SpeedChart(tk.Frame):
         head = tk.Frame(self, bg=bg); head.pack(fill="x")
         dot = lambda: tk.Canvas(head, width=10, height=10, bg=bg, highlightthickness=0)
         d1 = dot(); d1.create_oval(1, 1, 9, 9, fill=C["accent"], outline=""); d1.pack(side="left")
-        self.down = CountLabel(head, lambda v: "↓ " + fmt_speed(v), font=FONTS["value"], bg=bg, fg=C["text"])
+        self.down = CountLabel(head, lambda v: "下载  " + fmt_speed(v), font=FONTS["value"], bg=bg, fg=C["text"])
         self.down.pack(side="left", padx=(6, 18))
         d2 = dot(); d2.create_oval(1, 1, 9, 9, fill=C["accent2"], outline=""); d2.pack(side="left")
-        self.up = CountLabel(head, lambda v: "↑ " + fmt_speed(v), font=FONTS["ui_b"], bg=bg, fg=C["subtext"])
+        self.up = CountLabel(head, lambda v: "上传  " + fmt_speed(v), font=FONTS["value"], bg=bg, fg=C["text"])
         self.up.pack(side="left", padx=(6, 0))
         self.cv = tk.Canvas(self, height=height, bg=bg, highlightthickness=0, bd=0)
-        self.cv.pack(fill="x", pady=(8, 0))
+        self.cv.pack(fill="both", expand=True, pady=(14, 0))
         self.cv.bind("<Configure>", lambda e: self._draw())
         self.samples = []
         self.offset = 0.0        # 0..1，新点滑入的进度
@@ -975,7 +751,7 @@ class SpeedChart(tk.Frame):
         self.active = False
         self.samples = []
         stop_anim(self.cv, "scroll")
-        self.down.set_text("↓ —"); self.up.set_text("↑ —")
+        self.down.set_text("下载  —"); self.up.set_text("上传  —")
         self._draw()
 
     def push(self, down, up):
@@ -1006,9 +782,10 @@ class SpeedChart(tk.Frame):
         pad = 4
         for frac in (0.0, 0.5, 1.0):
             y = pad + (h - 2 * pad) * frac
-            cv.create_line(0, y, w, y, fill=C["border"] if frac == 1.0 else C["card_alt"])
+            if frac != 0.5 or self.active:
+                cv.create_line(0, y, w, y, fill=C["border"] if frac == 1.0 else C["card_alt"])
         if not self.active or len(self.samples) < 2:
-            cv.create_text(w / 2, h / 2, text="开始加速后显示实时速率", fill=C["muted"], font=FONTS["small"])
+            cv.create_text(w / 2, h / 2, text="连接后显示速率曲线", fill=C["muted"], font=FONTS["small"])
             return
         cv.create_text(w - 2, pad + 1, text=self.fmt(self.scale / 1.25), anchor="ne", fill=C["muted"],
                        font=FONTS["small"])

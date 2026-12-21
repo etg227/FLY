@@ -320,7 +320,7 @@ class CoreManager:
             raise CoreError("Mihomo 拒绝生成的配置：\n" + detail)
 
     def _preflight_ports(self, settings):
-        occupied = [p for p in (settings["mixed_port"], settings["controller_port"]) if not _port_is_free(p)]
+        occupied = [p for p in (settings.get("mixed_port"), settings["controller_port"]) if p and not _port_is_free(p)]
         if occupied:
             raise CoreError(
                 "FLY 所需本地端口已被其他程序占用：" + ", ".join(map(str, occupied)) +
@@ -337,6 +337,18 @@ class CoreManager:
             return False
 
     @staticmethod
+    def _selective_ready(port, secret):
+        try:
+            cfg = MihomoApi(port, secret).active_config()
+            tun = cfg["tun"]
+            return (cfg["mode"] == "rule" and tun["enable"] is True
+                    and tun["auto-route"] is True and tun.get("strict-route") is not True
+                    and tun.get("dns-mode") == "disabled" and not tun.get("dns-hijack")
+                    and not any(cfg.get(p) for p in ("port", "mixed-port", "socks-port", "redir-port")))
+        except Exception:
+            return False
+
+    @staticmethod
     def _sha256_path(path):
         h = hashlib.sha256()
         with Path(path).open("rb") as f:
@@ -344,7 +356,7 @@ class CoreManager:
                 h.update(chunk)
         return h.hexdigest()
 
-    def start(self, game_ids, elevate=False, cancel_event=None):
+    def start(self, game_ids, elevate=False, cancel_event=None, *, selective=None):
         """Start Mihomo; elevated TUN launches only the verified core binary.
 
         Elevated startup holds Windows read locks on the executable, generated
@@ -362,11 +374,14 @@ class CoreManager:
         self.cleanup_orphans()
         check_cancelled()
         settings = load_app_settings(self.paths)
+        if selective is not None:
+            settings = dict(settings, mixed_port=None)
         self._preflight_ports(settings)
 
         self.log("[CORE] 生成运行配置...")
         home, cfg, sensitive_urls, expected_cfg_hash = build_runtime_config(
-            self.paths, game_ids, log=self.log, with_digest=True, cancel_event=cancel_event)
+            self.paths, game_ids, log=self.log, with_digest=True, cancel_event=cancel_event,
+            selective=selective)
 
         launch_guard = None
         ready = False
@@ -450,7 +465,8 @@ class CoreManager:
                     self._starting = False
                     self.stop()
                     raise CoreError(f"Mihomo 启动失败，exit code: {code}")
-                if self._controller_ready(port, secret):
+                if (self._controller_ready(port, secret) and
+                        (selective is None or self._selective_ready(port, secret))):
                     self._starting = False
                     ready = True
                     break
@@ -463,6 +479,8 @@ class CoreManager:
                 self._starting = False
                 code = proc.poll()
                 self.stop()
+                if selective is not None:
+                    raise CoreError(f"选择性 TUN 未就绪或 DNS 配置不符。请检查内核和控制端口 {port}。")
                 raise CoreError(
                     f"Mihomo API 未在预期端口通过身份验证（controller={port}, exit={code}）。"
                     "端口可能被占用或内核启动失败。")

@@ -29,6 +29,8 @@ DEFAULT_APP_SETTINGS = {
     "game_exes": {},
     "services_enabled": True,
     "mixed_port": 17890,
+    "selective_profiles": [],
+    "selective_known_profiles": [],
     "controller_port": 19090,
     "api_secret": "",
     "latency_test_url": "https://www.gstatic.com/generate_204",
@@ -44,7 +46,7 @@ DEFAULT_APP_SETTINGS = {
     "close_to_tray": True,
     "tray_hint_shown": False,
 }
-UI_PAGES = ("home", "profiles", "log", "about")
+UI_PAGES = ("home", "profiles", "usage", "log", "about")
 _GEOMETRY_RE = re.compile(r"^\d{2,5}x\d{2,5}[+-]-?\d{1,5}[+-]-?\d{1,5}$")
 DEFAULT_CUSTOM_PROFILES = {"profiles": []}
 
@@ -245,6 +247,18 @@ def load_node_source(paths):
         "subscription_url": urls[0] if urls else "",
     }
 
+def selective_selection(settings, selectable_ids):
+    """Keep manual opt-outs while enabling newly available rules by default."""
+    available = set(selectable_ids)
+    known = set(settings.get("selective_known_profiles", ()))
+    selected = set(settings.get("selective_profiles", ()))
+    # The preview recorded only selected IDs. Keep an existing nonempty
+    # selection on migration, but don't import compatibility-mode choices.
+    if not known and selected:
+        return selected & available
+    return available - (known - selected)
+
+
 def load_app_settings(paths):
     # This function may migrate/normalize and write the file, so the complete
     # read -> normalize -> write-back sequence must share the same RLock as
@@ -282,10 +296,14 @@ def load_app_settings(paths):
         data["sticky_max_delay_ms"] = _safe_int(raw.get("sticky_max_delay_ms", 1000), 1000, 100, 60000)
         data["jp_keywords"] = _normalize_jp_keywords(raw.get("jp_keywords"))
 
-        selected = raw.get("selected_profiles", [])
-        data["selected_profiles"] = list(dict.fromkeys(
-            str(x).strip() for x in (selected if isinstance(selected, list) else [])
-            if isinstance(x, str) and _ID_RE.fullmatch(str(x).strip())))[:64]
+        for key in ("selected_profiles", "selective_profiles", "selective_known_profiles"):
+            selected = raw.get(key, [])
+            ids = list(dict.fromkeys(
+                str(x).strip() for x in (selected if isinstance(selected, list) else [])
+                if isinstance(x, str) and _ID_RE.fullmatch(str(x).strip())))
+            # The opt-out calculation needs the entire snapshot, even for
+            # large collections of custom sites. Keep the old legacy limit.
+            data[key] = ids[:64] if key == "selected_profiles" else ids
         data["selection_saved"] = _safe_bool(raw.get("selection_saved", False), False)
         geometry = str(raw.get("window_geometry", "") or "").strip()
         data["window_geometry"] = geometry if _GEOMETRY_RE.fullmatch(geometry) else ""

@@ -6,7 +6,7 @@ from tkinter import ttk, messagebox
 
 from backend.config import (
     Paths, ensure_private_files, list_routing_profiles, needs_tun,
-    load_app_settings, load_node_source,
+    load_app_settings, load_node_source, selective_selection,
     node_source_is_configured, app_version,
     drain_config_warnings, profile_has_effect, update_app_settings
 )
@@ -17,6 +17,7 @@ from backend.core_installer import (
 from backend.core_manager import CoreManager
 from backend.dialogs import SettingsWindow, CustomSitesWindow
 from backend.routing_session import RoutingSession, spotify_routes
+from backend.selective import SelectivePlan, available
 from backend.instance_lock import SingleInstance
 from backend.mihomo_api import MihomoApi
 from backend.privacy import redact_log_line
@@ -27,9 +28,11 @@ from backend import win_tray
 from backend.system_proxy import SystemProxy
 from backend.self_update import schedule_launcher_replace
 from backend.windows_admin import is_admin
+from backend.connection_banner import ConnectionBanner
+from backend.rule_tile import ProfileTile
 from backend.ui_theme import (
-    C, FONTS, ICONS, Card, Hero, MiniBars, NavItem, ProfileTile, QuotaBars, RoundButton, SpeedChart,
-    StatTile, StatusPill, SwitchRow, ToastHost, apply_theme, autohide, autowrap, rounded_rect, slide_in,
+    C, FONTS, ICONS, Card, MiniBars, NavItem, QuotaBars, RoundButton, SpeedChart,
+    StatTile, SwitchRow, ToastHost, apply_theme, autohide, paper_plane, slide_in, stop_anim,
     toast,
 )
 
@@ -41,7 +44,7 @@ class FlyApp:
         ensure_private_files(PATHS)
         self.root = root
         self.version = app_version(PATHS)
-        self.root.title(f"FLY v{self.version} - Selective Routing")
+        self.root.title(f"FLY   ·   v{self.version}")
         self.root.geometry("1080x760")
         self.root.minsize(960, 700)
 
@@ -68,6 +71,9 @@ class FlyApp:
         self.sysproxy = SystemProxy(PATHS.runtime / "sysproxy_backup.json", self.log)
         self._callbacks = queue.SimpleQueue()
         self._session = None
+        self._active_rules = None
+        self._rule_revision = 0
+        self._editing_many = False
         self._restart = False
         self._closing = False
         self._destroyed = False
@@ -85,6 +91,11 @@ class FlyApp:
         self.initial_ids = set(initial_games or [])
 
         app = load_app_settings(PATHS)
+        # Every fresh launch starts selective. Never inherit the old default
+        # service bundle or silently re-enable Windows-wide capture.
+        self.selective = True
+        self.selective_var = tk.BooleanVar(value=True)
+        self.mode_label = tk.StringVar(value="按需分流  ·  TUN")
         self.services_var = tk.BooleanVar(value=bool(app.get("services_enabled", True)))
         self.status_var = tk.StringVar(value="已停止")
         self.core_var = tk.StringVar()
@@ -111,7 +122,7 @@ class FlyApp:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close_request)
 
         self.log(f"FLY v{self.version} 就绪。")
-        self.log("安全原则：未命中所选业务规则的连接最终 MATCH,DIRECT；TUN 模式 DNS 由本地 Mihomo 接管，DIRECT 出口使用系统解析。")
+        self.log("[FLY] 按需分流使用 TUN。未命中时由 Mihomo 直连，不劫持 DNS。")
         self.log("[LOG] runtime\\fly.log 为自动脱敏诊断日志，可用于反馈；不要发送 private\\ 目录。")
         for warning in drain_config_warnings():
             self.log("[CONFIG] " + warning)
@@ -125,41 +136,35 @@ class FlyApp:
         apply_theme(self.root)
         shell = tk.Frame(self.root, bg=C["bg"]); shell.pack(fill="both", expand=True)
 
-        # ---- 左侧导航栏 ----
-        nav = tk.Frame(shell, bg=C["nav"], width=200); nav.pack(side="left", fill="y")
+        nav = tk.Frame(shell, bg=C["nav"], height=68)
+        nav.pack(fill="x")
         nav.pack_propagate(False)
-        brand = tk.Frame(nav, bg=C["nav"]); brand.pack(fill="x", padx=20, pady=(24, 28))
-        mark = tk.Canvas(brand, width=36, height=36, bg=C["nav"], highlightthickness=0, bd=0)
-        rounded_rect(mark, 0, 0, 36, 36, 10, fill=C["accent"], outline="")
-        mark.create_text(18, 18, text="F", fill="#FFFFFF", font=FONTS["h3"])
-        mark.pack(side="left")
-        names = tk.Frame(brand, bg=C["nav"]); names.pack(side="left", padx=(12, 0))
-        tk.Label(names, text="FLY", font=FONTS["h3"], bg=C["nav"], fg="#FFFFFF").pack(anchor="w")
-        tk.Label(names, text=f"v{self.version}", font=FONTS["small"],
-                 bg=C["nav"], fg=C["nav_text"]).pack(anchor="w")
+        mark = tk.Canvas(nav, width=34, height=34, bg=C["nav"], highlightthickness=0, bd=0)
+        paper_plane(mark, 1, 1, .85)
+        mark.pack(side="left", padx=(30, 6))
+        tk.Label(nav, text="FLY", font=(FONTS["ui"][0], -25, "bold"),
+                 bg=C["nav"], fg=C["text"]).pack(side="left", padx=(0, 38))
+        RoundButton(nav, text="设置", icon="settings", command=self.open_settings,
+                    kind="ghost", width=86).pack(side="right", padx=(8, 24))
         self.nav_items = {}
-        for key, icon, text in (("home", "home", "主页"), ("profiles", "profiles", "分流配置"),
-                                ("log", "log", "运行日志"), ("about", "about", "分流保证")):
-            item = NavItem(nav, icon, text, lambda k=key: self.show_page(k))
-            item.pack(fill="x", padx=10, pady=2)
+        tabs = (("home", "主页"), ("profiles", "分流规则"), ("usage", "流量统计"),
+                ("log", "运行日志"), ("about", "关于"))
+        for i, (key, text) in enumerate(tabs, 1):
+            item = NavItem(nav, text, lambda k=key: self.show_page(k))
+            item.pack(side="left", padx=3)
             self.nav_items[key] = item
-        bottom = tk.Frame(nav, bg=C["nav"]); bottom.pack(side="bottom", fill="x", pady=(0, 18))
-        NavItem(bottom, "settings", "节点 / 应用设置", self.open_settings).pack(fill="x", padx=10)
-        tk.Label(bottom, text="未命中规则 → DIRECT", font=FONTS["small"], bg=C["nav"],
-                 fg=C["muted"]).pack(anchor="w", padx=24, pady=(12, 0))
-
-        # ---- 页面容器 ----
-        host = tk.Frame(shell, bg=C["bg"]); host.pack(side="left", fill="both", expand=True)
-        self.pages = {}
+            self.root.bind(f"<Control-Key-{i}>", lambda _, k=key: self.show_page(k))
+        tk.Frame(shell, bg=C["border"], height=1).pack(fill="x")
+        host = tk.Frame(shell, bg=C["bg"])
+        host.pack(fill="both", expand=True)
         self._page = None
-        for key in self.nav_items:
-            self.pages[key] = tk.Frame(host, bg=C["bg"], padx=24, pady=22)
+        self.pages = {key: tk.Frame(host, bg=C["bg"], padx=28, pady=24) for key in self.nav_items}
         self._build_home(self.pages["home"])
         self._build_profiles(self.pages["profiles"])
+        self._build_usage(self.pages["usage"])
         self._build_log(self.pages["log"])
         self._build_about(self.pages["about"])
-        # 通知堆在主页“一键加速”按钮上方的右下角
-        ToastHost(self.root, right=24, bottom=110)
+        ToastHost(self.root, right=24, bottom=28)
         self._render_usage(animate_bars=True)
 
     def show_page(self, key, animate=True):
@@ -171,6 +176,7 @@ class FlyApp:
         self._page = key
         self._schedule_ui_save()
         for k, page in self.pages.items():
+            stop_anim(page, "slide")
             if k != key:
                 page.place_forget()
         if first:
@@ -187,126 +193,205 @@ class FlyApp:
                  justify="left", wraplength=760).pack(anchor="w", pady=(4, 0))
         return head
 
-    def _card_title(self, card, icon, text):
-        row = tk.Frame(card.body, bg=card.fill); row.pack(fill="x")
-        tk.Label(row, text=ICONS.get(icon, ""), font=FONTS["icon_s"], bg=card.fill,
-                 fg=C["accent"]).pack(side="left")
-        tk.Label(row, text=text, font=FONTS["small"], bg=card.fill, fg=C["subtext"]).pack(side="left", padx=(6, 0))
+    @staticmethod
+    def _card_title(card, text, action=None, command=None):
+        row = tk.Frame(card.body, bg=card.fill)
+        row.pack(fill="x")
+        tk.Label(row, text=text, font=FONTS["h3"], bg=card.fill, fg=C["text"]).pack(side="left")
+        if action:
+            RoundButton(row, text=action, command=command, kind="ghost", width=90, height=32,
+                        font=FONTS["ui"]).pack(side="right")
         return row
 
-    def _kv(self, parent, label, var, bold=False, wrap=0):
-        row = tk.Frame(parent, bg=parent.cget("bg")); row.pack(fill="x", pady=(8, 0))
-        tk.Label(row, text=label, width=8, anchor="w", font=FONTS["ui"], bg=row.cget("bg"),
-                 fg=C["subtext"]).pack(side="left", anchor="n")
-        value = tk.Label(row, textvariable=var, anchor="w", justify="left", wraplength=wrap,
-                         font=FONTS["ui_b"] if bold else FONTS["ui"], bg=row.cget("bg"), fg=C["text"])
-        value.pack(side="left", fill="x", expand=True)
-        if wrap:
-            autowrap(value)
-        return row
-
-    def _build_home(self, page):
-        hero = Hero(page, "FLY",
-                    "只让勾选的应用/服务走日本线路，其余流量保持本地直连。",
-                    badge=f"v{self.version}", height=140)
-        hero.pack(fill="x")
-        hero.bind_side("日本节点", self.node_var, "延迟", self.delay_var)
-        hero.place_widget(StatusPill(hero, self.status_var, on_dark=True, bg=C["accent2"]), y=18)
-
-        # 底部操作栏（BakaXL 式：左侧次要操作，右侧大启动按钮）
-        bar = tk.Frame(page, bg=C["bg"]); bar.pack(side="bottom", fill="x", pady=(16, 0))
-        self.start_btn = RoundButton(bar, text="一键加速", subtitle="", command=self.start_accel,
-                                     kind="accent", width=240, height=66, radius=14, font=FONTS["big"],
-                                     busy=True)
-        # 启动过程中按钮显示转圈 + 流光，副标题实时显示当前步骤
-        self.status_var.trace_add("write", lambda *_: self.start_btn.configure(busy_text=self.status_var.get()))
-        self.start_btn.pack(side="right")
-        left = tk.Frame(bar, bg=C["bg"]); left.pack(side="left", fill="y")
-        RoundButton(left, text="停止", icon="stop", kind="danger", command=self.stop_accel,
-                    width=96, height=40).pack(side="left", pady=(14, 0))
-        self.switch_btn = RoundButton(left, text="换日本节点", icon="swap", command=self.switch_node,
-                                      width=132, height=40, busy=True)
-        self.switch_btn.pack(side="left", padx=(10, 0), pady=(14, 0))
-        RoundButton(left, text="刷新状态", icon="refresh", command=self.refresh_status,
-                    width=118, height=40).pack(side="left", padx=(10, 0), pady=(14, 0))
-
-        grid = tk.Frame(page, bg=C["bg"]); grid.pack(fill="both", expand=True, pady=(16, 0))
-        grid.columnconfigure(0, weight=1, uniform="c"); grid.columnconfigure(1, weight=1, uniform="c")
-
-        back = Card(grid, pad=14); back.grid(row=1, column=0, sticky="nsew", padx=(0, 8))
-        head = self._card_title(back, "chip", "后端")
-        RoundButton(head, text="设置", command=self.open_settings, width=64, height=28, radius=8,
-                    font=FONTS["small"]).pack(side="right")
-        self._kv(back.body, "内核", self.core_var, bold=True)
-        self._kv(back.body, "节点来源", self.source_var, wrap=300)
-
-        traffic = Card(grid); traffic.grid(row=0, column=0, sticky="nsew", padx=(0, 8), pady=(0, 16))
-        self._card_title(traffic, "speed", "实时流量")
-        self.speed_chart = SpeedChart(traffic.body, fmt_speed, interval_ms=2000, height=64)
-        self.speed_chart.pack(fill="x", pady=(10, 0))
-        self.quota_bars = QuotaBars(traffic.body, fmt_bytes)
-        self.quota_bars.pack(fill="x", pady=(12, 0))
-
-        stats = Card(grid); stats.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=(0, 16))
-        head = self._card_title(stats, "chip", "用量统计")
-        tk.Label(head, text="走日本节点的流量", font=FONTS["small"], bg=stats.fill,
-                 fg=C["muted"]).pack(side="right")
-        tiles = tk.Frame(stats.body, bg=stats.fill); tiles.pack(fill="x", pady=(10, 0))
-        self.stat_tiles = {}
-        for i, (key, title) in enumerate((("session", "本次"), ("today", "今日"), ("month", "本月"))):
-            tiles.columnconfigure(i, weight=1, uniform="t")
-            tile = StatTile(tiles, title, fmt_bytes); tile.grid(row=0, column=i, sticky="ew")
-            self.stat_tiles[key] = tile
-        self.week_bars = MiniBars(stats.body, fmt_bytes, height=58)
-        self.week_bars.pack(fill="x", pady=(10, 0))
-
-        sel = Card(grid, pad=14); sel.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
-        head = self._card_title(sel, "profiles", "本次加速")
-        link = tk.Label(head, text="管理分流配置 ›", font=FONTS["small"], bg=sel.fill, fg=C["accent"],
-                        cursor="hand2")
-        link.pack(side="right")
-        link.bind("<Button-1>", lambda e: self.show_page("profiles"))
-        self.selection_var = tk.StringVar(value="-")
-        autowrap(tk.Label(sel.body, textvariable=self.selection_var, font=FONTS["ui"], bg=sel.fill,
-                          fg=C["text"], anchor="w", justify="left", wraplength=360)).pack(fill="x", pady=(8, 0))
-
-    def _build_profiles(self, page):
-        head = self._page_header(page, "分流配置",
-                                 "可多选，同时加速。只有勾选配置里显式声明的域名 / IP / 进程会走日本线路，其余流量一律直连。")
-        RoundButton(head, text="添加加速网站", icon="add", kind="accent", command=self.open_custom_sites,
-                    width=150, height=40).place(relx=1, rely=0, anchor="ne")
-
-        svc = Card(page); svc.pack(fill="x", pady=(0, 14))
-        self.services_cb = SwitchRow(svc.body, self.services_var, text="默认加速常用服务",
-                                     command=self._services_toggled)
-        self.services_cb.pack(fill="x")
-
-        tk.Label(page, text="填个网址就能加自己的加速项，只保存在本机 private\\。",
-                 font=FONTS["small"], bg=C["bg"], fg=C["muted"]).pack(side="bottom", anchor="w", pady=(10, 0))
-
-        wrap = tk.Frame(page, bg=C["bg"]); wrap.pack(fill="both", expand=True)
-        canvas = tk.Canvas(wrap, bg=C["bg"], highlightthickness=0, bd=0)
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+    def _scroll_area(self, page):
+        """Scroll just the hovered viewport, including when nested widgets have focus."""
+        canvas = tk.Canvas(page, bg=C["bg"], highlightthickness=0, bd=0, yscrollincrement=28)
+        sb = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=autohide(sb, side="right", fill="y", before=canvas))
         canvas.pack(side="left", fill="both", expand=True)
-        self.profiles_frame = tk.Frame(canvas, bg=C["bg"])
-        self.profiles_frame.columnconfigure(0, weight=1, uniform="p")
-        self.profiles_frame.columnconfigure(1, weight=1, uniform="p")
-        win = canvas.create_window(0, 0, window=self.profiles_frame, anchor="nw")
-        self.profiles_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width - 6))
+        body = tk.Frame(canvas, bg=C["bg"])
+        window = canvas.create_window(0, 0, window=body, anchor="nw")
+        body.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width - 4))
 
         def wheel(e):
-            if canvas.yview() != (0.0, 1.0):
-                canvas.yview_scroll(-1 if (e.delta > 0 or e.num == 4) else 1, "units")
-        canvas.bind("<Enter>", lambda e: (canvas.bind_all("<MouseWheel>", wheel),
-                                          canvas.bind_all("<Button-4>", wheel), canvas.bind_all("<Button-5>", wheel)))
-        canvas.bind("<Leave>", lambda e: (canvas.unbind_all("<MouseWheel>"),
-                                          canvas.unbind_all("<Button-4>"), canvas.unbind_all("<Button-5>")))
+            if not canvas.winfo_ismapped() or canvas.yview() == (0.0, 1.0):
+                return
+            target = self.root.winfo_containing(e.x_root, e.y_root)
+            if target == canvas or str(target).startswith(str(canvas) + "."):
+                canvas.yview_scroll(-1 if e.delta > 0 or e.num == 4 else 1, "units")
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.root.bind(event, wheel, add="+")
+        return canvas, body
+
+    def _build_home(self, page):
+        hero = ConnectionBanner(page, self.status_var, self.node_var, self.delay_var, self.mode_label)
+        hero.pack(fill="x")
+        self.start_btn = RoundButton(hero, text="一键加速", command=self.start_accel, kind="accent",
+                                     width=164, height=49, radius=14, font=FONTS["h3"], icon="bolt")
+        self.stop_btn = RoundButton(hero, text="停止加速", icon="stop", kind="danger",
+                                    command=self.stop_accel, width=152, height=49, radius=14)
+        self.switch_btn = RoundButton(hero, text="换节点", icon="swap", command=self.switch_node,
+                                      width=114, height=49, radius=14, busy=True)
+        self.status_var.trace_add("write", self._sync_actions)
+        self._sync_actions()
+
+        bottom = Card(page, pad=14, radius=16)
+        bottom.pack(side="bottom", fill="x", pady=(18, 0))
+        RoundButton(bottom.body, text="刷新", icon="refresh", width=84, height=36,
+                    command=self.refresh_status).pack(side="right")
+        for label, var in (("内核", self.core_var), ("节点来源", self.source_var)):
+            tk.Label(bottom.body, text=label, font=FONTS["ui"], fg=C["muted"], bg=bottom.fill
+                     ).pack(side="left", padx=(10, 8))
+            tk.Label(bottom.body, textvariable=var, anchor="w", font=FONTS["ui_b"],
+                     fg=C["text"], bg=bottom.fill).pack(side="left", padx=(0, 22))
+
+        grid = tk.Frame(page, bg=C["bg"])
+        grid.pack(fill="both", expand=True, pady=(18, 0))
+        grid.columnconfigure(0, weight=6, uniform="cols")
+        grid.columnconfigure(1, weight=5, uniform="cols")
+        grid.rowconfigure(0, weight=1)
+        traffic = Card(grid, pad=20, radius=16)
+        traffic.grid(row=0, column=0, sticky="nsew", padx=(0, 9))
+        self._card_title(traffic, "实时流量", "查看统计 ›", lambda: self.show_page("usage"))
+        self.speed_chart = SpeedChart(traffic.body, fmt_speed, interval_ms=2000, height=72)
+        self.speed_chart.pack(fill="both", expand=True, pady=(14, 0))
+
+        sel = Card(grid, pad=20, radius=16)
+        sel.grid(row=0, column=1, sticky="nsew", padx=(9, 0))
+        self._card_title(sel, "加速范围", "编辑规则 ›", lambda: self.show_page("profiles"))
+        self.selection_var = tk.StringVar()
+        self.web_summary = tk.StringVar()
+        self.client_status = tk.StringVar()
+        self.pending_var = tk.StringVar()
+        self._pending_stop = False
+        for label, var in (("应用", self.selection_var), ("网站", self.web_summary)):
+            row = tk.Frame(sel.body, bg=sel.fill)
+            row.pack(fill="x", pady=(12, 0))
+            tk.Label(row, text=label, fg=C["muted"], bg=sel.fill, font=FONTS["ui"]
+                     ).pack(side="left", padx=(0, 18))
+            tk.Label(row, textvariable=var, fg=C["text"], bg=sel.fill, font=FONTS["ui_b"],
+                     anchor="w").pack(side="left", fill="x", expand=True)
+        tk.Frame(sel.body, height=1, bg=C["border"]).pack(fill="x", pady=(15, 9))
+        self.hint = tk.Label(sel.body, font=FONTS["small"], fg=C["subtext"], bg=sel.fill, anchor="w")
+        self.hint.pack(fill="x")
+        self.client_status.trace_add("write", self._hint_changed)
+
+    def _hint_changed(self, *_):
+        fallback = "未命中规则的连接直连，使用本机 DNS" if self.selective else "兼容模式可能接管系统代理及 DNS"
+        text = self.pending_var.get() or self.client_status.get() or fallback
+        self.hint.configure(text=text, fg=C["warn"] if self.pending_var.get() else C["subtext"])
+
+    def _sync_actions(self, *_):
+        state = self.status_var.get()
+        running = any(t in state for t in ("加速中", "分流运行中", "重试"))
+        stopping = "停止中" in state or "退出" in state
+        starting = "启动" in state or "检测" in state
+        for button in (self.start_btn, self.switch_btn, self.stop_btn):
+            button.place_forget()
+        if running or starting or stopping:
+            self.stop_btn.configure(text="停止中…" if stopping else "取消连接" if starting else "停止加速",
+                                    state="disabled" if stopping else "normal")
+            self.stop_btn.place(x=34, y=181)
+            if running:
+                self.switch_btn.place(x=196, y=181)
+                if self.pending_var.get() and not self._pending_stop:
+                    self.start_btn.configure(text="重新应用")
+                    self.start_btn.place(x=320, y=181)
+        else:
+            self.start_btn.configure(text="一键加速")
+            self.start_btn.place(x=34, y=181)
+
+    def _build_usage(self, page):
+        self._page_header(page, "流量统计", "按本机记录统计代理与直连流量，订阅剩余额度以服务商为准。")
+        _, body = self._scroll_area(page)
+        stats = Card(body, pad=24, radius=16)
+        stats.pack(fill="x")
+        tiles = tk.Frame(stats.body, bg=stats.fill)
+        tiles.pack(fill="x")
+        self.stat_tiles = {}
+        for i, (key, title) in enumerate((("session", "本次代理"), ("today", "今日代理"), ("month", "本月代理"))):
+            tiles.columnconfigure(i, weight=1, uniform="t")
+            tile = StatTile(tiles, title, fmt_bytes)
+            tile.grid(row=0, column=i, sticky="ew")
+            self.stat_tiles[key] = tile
+        tk.Frame(stats.body, bg=C["border"], height=1).pack(fill="x", pady=20)
+        self._card_title(stats, "近 7 天代理流量")
+        self.week_bars = MiniBars(stats.body, fmt_bytes, height=140)
+        self.week_bars.pack(fill="x", pady=(14, 0))
+        quota = Card(body, pad=20, radius=16)
+        quota.pack(fill="x", pady=(16, 0))
+        self._card_title(quota, "订阅用量", "刷新", lambda: self._refresh_subscription_info(force=True))
+        self.quota_bars = QuotaBars(quota.body, fmt_bytes)
+        self.quota_bars.pack(fill="x", pady=(12, 0))
+
+    def _build_profiles(self, page):
+        head = tk.Frame(page, bg=C["bg"])
+        head.pack(fill="x", pady=(0, 16))
+        tk.Label(head, text="分流规则", font=FONTS["h2"], bg=C["bg"], fg=C["text"]).pack(side="left")
+        self.count_var = tk.StringVar()
+        tk.Label(head, textvariable=self.count_var, fg=C["accent"], bg=C["bg"],
+                 font=FONTS["ui_b"]).pack(side="left", padx=15)
+        RoundButton(head, text="添加或管理网站", icon="add", kind="secondary", command=self.open_custom_sites,
+                    width=150, height=40).pack(side="right")
+        self.apply_rules = RoundButton(head, text="重新应用", kind="accent", command=self.start_accel,
+                                       width=112, height=40)
+        tk.Label(head, textvariable=self.pending_var, fg=C["warn"], bg=C["bg"],
+                 font=FONTS["small"]).pack(side="left")
+
+        svc = Card(page, pad=14)
+        svc.pack(fill="x", pady=(0, 16))
+        row = tk.Frame(svc.body, bg=svc.fill)
+        row.pack(fill="x")
+        self.mode_switch = SwitchRow(row, self.selective_var, text="按需分流", command=self._mode_changed)
+        self.mode_switch.pack(side="left")
+        self.mode_help = tk.Label(row, bg=svc.fill, fg=C["subtext"], font=FONTS["ui"], anchor="w")
+        self.mode_help.pack(side="left", padx=20)
+        self.services_cb = SwitchRow(svc.body, self.services_var, text="默认加速常用服务",
+                                     command=self._services_toggled)
+        tools = tk.Frame(page, bg=C["bg"])
+        tools.pack(fill="x", pady=(0, 12))
+        self.filter_var = tk.StringVar()
+        tk.Label(tools, text="搜索规则", font=FONTS["ui"], fg=C["subtext"], bg=C["bg"]).pack(side="left")
+        self.search = ttk.Entry(tools, textvariable=self.filter_var, width=26)
+        self.search.pack(side="left", padx=10)
+        self.search.bind("<Escape>", lambda _: self.filter_var.set(""))
+        self.root.bind("<Control-f>", self._find_rule)
+        self.filter_var.trace_add("write", lambda *_: self._draw_profiles())
+        RoundButton(tools, text="清除搜索", font=FONTS["small"], width=80, height=32,
+                    command=lambda: self.filter_var.set("")).pack(side="left")
+        self.bulk_label = tk.Label(tools, bg=C["bg"], fg=C["muted"], font=FONTS["small"])
+        for value, label in ((False, "全不选"), (True, "全选")):
+            RoundButton(tools, text=label, width=76, height=34,
+                        command=lambda v=value: self._select_visible(v)).pack(side="right", padx=(8, 0))
+        self.bulk_label.pack(side="right")
+        wrap = tk.Frame(page, bg=C["bg"])
+        wrap.pack(fill="both", expand=True)
+        self.profile_canvas, self.profiles_frame = self._scroll_area(wrap)
+        for col in (0, 1):
+            self.profiles_frame.columnconfigure(col, weight=1, uniform="p")
+
+    def _find_rule(self, _event):
+        self.show_page("profiles", animate=False)
+        self.search.focus_set()
+        self.search.selection_range(0, "end")
+        return "break"
+
+    def _select_visible(self, value):
+        self._editing_many = True
+        try:
+            for pid in self.visible_ids:
+                var = self.profile_vars[pid]
+                if var.get() != value:
+                    var.set(value)
+        finally:
+            self._editing_many = False
+        self._update_launch_hint()
+        self._schedule_ui_save()
 
     def _build_log(self, page):
         head = self._page_header(page, "运行日志",
-                                 "runtime\\fly.log 为自动脱敏诊断日志，反馈问题时附上该文件即可；不要发送 private\\ 目录。")
+                                 "日志已自动脱敏。反馈时只需提供 fly.log，请勿分享 private 文件夹。")
         RoundButton(head, text="打开日志目录", icon="link", command=self._open_runtime_dir,
                     width=140, height=36).place(relx=1, rely=0, anchor="ne")
         box = tk.Frame(page, bg=C["log_bg"], padx=4, pady=4); box.pack(fill="both", expand=True)
@@ -318,19 +403,21 @@ class FlyApp:
         sb = ttk.Scrollbar(box, orient="vertical", command=self.logbox.yview, style="Log.Vertical.TScrollbar")
         self.logbox.pack(side="left", fill="both", expand=True)
         self.logbox.configure(yscrollcommand=autohide(sb, side="right", fill="y", before=self.logbox))
-        self.logbox.tag_configure("time", foreground="#6F7A94")
+        self.logbox.tag_configure("time", foreground="#93A7C3")
         self.logbox.tag_configure("err", foreground="#FF7A7F")
         self.logbox.tag_configure("warn", foreground="#F5C062")
         self.logbox.tag_configure("ok", foreground="#5FD9A0")
 
     def _build_about(self, page):
-        self._page_header(page, "分流保证", "FLY 的目标是正确的选择性分流，而不是承诺把低质量节点变快。")
+        self._page_header(page, "分流说明", "按需分流使用 TUN，只有规则命中的流量走日本节点。")
+        _, page = self._scroll_area(page)
         rules = Card(page); rules.pack(fill="x")
         for i, text in enumerate((
-            "域名 / IP / 端口 / 进程规则全部显式声明，未命中业务规则的连接最终 MATCH,DIRECT；局域网/链路本地地址强制 DIRECT。",
-            "标注“整浏览器”的配置使用 TUN 按浏览器进程匹配，不再把所有使用系统代理的软件一起送去日本线路。",
-            "TUN 模式会由本机 Mihomo 接管 DNS，但 DIRECT 连接使用系统 DNS 重新解析；纯域名配置才使用 Windows 系统代理，停止或异常退出会自动还原。",
-            "TUN 需要管理员时，UAC 只授权给哈希校验过的 mihomo 内核本体，FLY 程序自身始终保持普通权限。",
+            "应用按 EXE 进程匹配。单独勾选 Spotify 只加速桌面客户端，不包含网页播放器。FLY 不会自动启动应用或打开网页。",
+            "网站按浏览器连接中能识别的域名及其子域匹配。加密握手等情况可能导致域名无法识别，未匹配的连接会直连。",
+            "按需分流不劫持 DNS。其他连接也可能进入虚拟网卡，再由 Mihomo 直连。必要时仅为校验过的内核请求管理员权限。",
+            "启动时检测日本节点，运行中每 60 秒检查可用性。主页单独显示 Spotify 客户端是否有代理回包。",
+            "切换到兼容模式可使用整浏览器等旧版规则。兼容模式可能启用系统代理或接管 DNS。",
         )):
             row = tk.Frame(rules.body, bg=rules.fill); row.pack(fill="x", pady=(0 if i == 0 else 12, 0))
             tk.Label(row, text=ICONS.get("check", ""), font=FONTS["icon_s"], bg=rules.fill,
@@ -338,7 +425,7 @@ class FlyApp:
             tk.Label(row, text=text, font=FONTS["ui"], bg=rules.fill, fg=C["text"], anchor="w",
                      justify="left", wraplength=700).pack(side="left", fill="x", expand=True)
         info = Card(page); info.pack(fill="x", pady=(14, 0))
-        self._card_title(info, "about", f"关于 FLY v{self.version}")
+        self._card_title(info, f"关于 FLY v{self.version}")
         tk.Label(info.body, justify="left", anchor="w", wraplength=720, bg=info.fill, fg=C["subtext"],
                  font=FONTS["ui"], text=(
                      "FLY 是开源的 Mihomo 选择性代理 / 策略分流前端。FLY 不提供代理节点、VPS、会员、账号、付费、兑换码或任何网络服务；"
@@ -387,6 +474,8 @@ class FlyApp:
         return None
 
     def _schedule_ui_save(self):
+        if self._editing_many:
+            return
         if self._ui_save_job:
             try: self.root.after_cancel(self._ui_save_job)
             except tk.TclError: pass
@@ -394,8 +483,12 @@ class FlyApp:
 
     def _save_ui_state(self):
         self._ui_save_job = None
-        updates = {"selected_profiles": self.selected_profiles(), "selection_saved": True,
-                   "last_page": self._page or "home"}
+        updates = {"last_page": self._page or "home"}
+        if self.selective:
+            updates.update(selective_profiles=self.selected_profiles(),
+                           selective_known_profiles=list(self.profile_vars))
+        else:
+            updates.update(selected_profiles=self.selected_profiles(), selection_saved=True)
         geo = self._window_geometry()
         if geo:
             updates["window_geometry"] = geo
@@ -442,7 +535,7 @@ class FlyApp:
     def _tray_menu(self):
         # 在托盘线程里调用：只读普通 Python 属性，不碰 Tk
         text = self._status_text
-        running = "加速中" in text
+        running = any(k in text for k in ("加速中", "分流运行中", "正在重试"))
         starting = any(k in text for k in ("启动", "检测"))
         return [
             ("显示 FLY", lambda: self._ui(self.show_window), True),
@@ -462,7 +555,8 @@ class FlyApp:
         if self.tray:
             try:
                 self.tray.set_tooltip(f"FLY · {self._status_text}")
-                self.tray.set_icon(self._icons[1] if "加速中" in self._status_text else self._icons[0])
+                active = "加速中" in self._status_text or "分流运行中" in self._status_text
+                self.tray.set_icon(self._icons[1] if active else self._icons[0])
             except Exception:
                 pass
 
@@ -514,55 +608,135 @@ class FlyApp:
             self.log(f"[LOG] 无法打开日志目录：{e}")
 
     def _update_launch_hint(self, *_):
-        names = [self.profile_by_id[pid]["name"] for pid in self.selected_profiles() if pid in self.profile_by_id]
-        services = bool(self.services_var.get()) and bool(self.always_on)
-        if names:
-            short = "、".join(names[:2]) + (f" 等 {len(names)} 项" if len(names) > 2 else "")
+        if self._editing_many:
+            return
+        selected = self.selected_profiles()
+        items = [self.profile_by_id[pid] for pid in selected]
+        if self.services_var.get():
+            items += self.always_on
+        apps = [p["name"] for p in items if needs_tun(p)]
+        sites = [p["name"] for p in items if not needs_tun(p)]
+        self.count_var.set(f"已选 {len(selected)} / {len(self.profile_vars)}")
+
+        def summary(names):
+            if not names:
+                return "未选择"
+            text = "、".join(names[:2])
+            if len(text) > 24:
+                text = names[0][:22] + ("…" if len(names[0]) > 22 else "")
+            return text if len(names) == 1 else f"{text}   ·   {len(names)} 项"
+
+        # Surface the desktop route that has its own live traffic indicator.
+        if "Spotify" in apps:
+            apps.insert(0, apps.pop(apps.index("Spotify")))
+        self.selection_var.set(summary(apps))
+        self.web_summary.set(summary(sites))
+        changed = self._session and self._active_rules != self._rule_state()
+        self._pending_stop = bool(changed and not items)
+        self.pending_var.set("未选择规则，请停止当前加速" if self._pending_stop else
+                             "更改将在重新应用后生效" if changed else "")
+        if changed:
+            self.apply_rules.configure(text="停止加速" if self._pending_stop else "重新应用",
+                                       command=self.stop_accel if self._pending_stop else self.start_accel)
+            self.apply_rules.pack(side="right", padx=10)
         else:
-            short = "常用服务" if services else "未选择分流配置"
-        if names and services:
-            short += " + 常用服务"
-        self.start_btn.configure(subtitle=short)
-        full = "、".join(names) if names else "（未勾选分流配置）"
-        if services:
-            full += "\n默认加速常用服务：" + "、".join(p["name"] for p in self.always_on)
-        self.selection_var.set(full)
+            self.apply_rules.pack_forget()
+        self._hint_changed()
+        self._sync_actions()
+
+    def _rule_state(self):
+        return (tuple(self.selected_profiles()), self.services_var.get(), self._rule_revision)
+
+    def _mode_changed(self):
+        if self._session is not None:
+            self.selective_var.set(self.selective)
+            self.toast("请先停止加速再切换模式。", "warn")
+            return
+        if not self.selective_var.get() and not messagebox.askyesno(
+                "切换到兼容模式",
+                "兼容模式会在加速时开启 Windows 系统代理或 TUN 并接管部分 DNS。"
+                "其他应用也可能经过 Mihomo。确定切换吗？", parent=self.root):
+            self.selective_var.set(True)
+            return
+        if self._ui_save_job is not None:
+            self.root.after_cancel(self._ui_save_job)
+        self._save_ui_state()
+        self.selective = bool(self.selective_var.get())
+        self.initial_ids.clear()
+        self.reload_profiles(first=True)
+        self.log("[FLY] " + self.mode_label.get())
 
     def reload_profiles(self, first=False):
         previous = {pid for pid,var in self.profile_vars.items() if var.get()}
         self.profiles = list_routing_profiles(PATHS)
         self.profile_by_id = {r["id"]:r for r in self.profiles}
-        self.always_on = [p for p in self.profiles if p.get("always_on")]
-        selectable = [p for p in self.profiles if not p.get("always_on")]
-        names = "、".join(p["name"] for p in self.always_on)
-        self.services_cb.configure(
-            text=f"默认加速常用服务：{names}" if names else "默认加速常用服务（无内置服务配置）")
-        for child in self.profiles_frame.winfo_children():
-            child.destroy()
+        if self.selective:
+            self.mode_label.set("按需分流  ·  TUN")
+            self.always_on = []
+            self.services_cb.pack_forget()
+            self.mode_help.configure(text="按 EXE 或浏览器域名分流，不劫持 DNS。未命中的连接经 Mihomo 直连。")
+            selectable = [p for p in self.profiles if available(p)]
+        else:
+            self.mode_label.set("兼容模式 · 系统代理 / TUN")
+            self.mode_help.configure(text="兼容模式会影响系统网络。重新打开 FLY 后默认回到按需分流。")
+            self.always_on = [p for p in self.profiles if p.get("always_on")]
+            selectable = [p for p in self.profiles if not p.get("always_on")]
+            names = "、".join(p["name"] for p in self.always_on)
+            self.services_cb.configure(text="默认加速常用服务：" + (names or "无"))
+            self.services_cb.pack(fill="x", pady=(10, 0))
+        previous_ids = set(self.profile_vars)
         self.profile_vars = {}
         initial = self.initial_ids if first else previous
         if first and not initial:
-            # 记住上次勾选：用户主动全部取消也要保持取消，只有从没保存过才默认勾第一个
             saved = load_app_settings(PATHS)
-            ids = {p["id"] for p in selectable}
-            if saved.get("selection_saved"):
-                initial = {pid for pid in saved.get("selected_profiles", []) if pid in ids}
-            elif selectable:
-                initial = {selectable[0]["id"]}
-        for i, profile in enumerate(selectable):
+            initial = (selective_selection(saved, [p["id"] for p in selectable])
+                       if self.selective else set(saved.get("selected_profiles", [])))
+        elif not first and self.selective:
+            initial = previous | ({p["id"] for p in selectable} - previous_ids)
+        for profile in selectable:
             pid = profile["id"]
             var = tk.BooleanVar(value=pid in initial)
             var.trace_add("write", self._update_launch_hint)
             var.trace_add("write", lambda *_: self._schedule_ui_save())
             self.profile_vars[pid] = var
-            mode = "TUN" if needs_tun(profile) else "域名"
-            if profile.get("full_browser"):
-                mode = "整浏览器"
-            tags = [mode] + (["自定义"] if profile.get("source")=="custom" else [])
-            ProfileTile(self.profiles_frame, profile["name"], tags, var).grid(
-                row=i//2, column=i%2, sticky="nsew", padx=(0 if i%2==0 else 6, 6 if i%2==0 else 0), pady=(0,12)
-            )
+        self._draw_profiles()
         self._update_launch_hint()
+        self._schedule_ui_save()
+
+    def _draw_profiles(self):
+        for child in self.profiles_frame.winfo_children():
+            child.destroy()
+        term = self.filter_var.get().strip().casefold()
+        visible = []
+        for p in self.profiles:
+            if p["id"] not in self.profile_vars:
+                continue
+            values = (p["id"], p["name"], *p.get("domains", []), *p.get("processes", []))
+            if not term or any(term in v.casefold() for v in values):
+                visible.append(p)
+        self.visible_ids = [p["id"] for p in visible]
+        self.bulk_label.configure(text=f"仅对 {len(visible)} 个搜索结果生效" if term else "")
+        row = 0
+        for is_app, title in ((True, "应用"), (False, "网站")):
+            group = [p for p in visible if needs_tun(p) == is_app]
+            if not group:
+                continue
+            tk.Label(self.profiles_frame, text=f"{title}   {len(group)}", fg=C["subtext"],
+                     bg=C["bg"], font=FONTS["ui_b"]).grid(row=row, column=0, sticky="w", pady=(3,8))
+            row += 1
+            for i, p in enumerate(group):
+                names = p.get("processes" if is_app else "domains") or []
+                detail = names[0] if names else ("整浏览器" if p.get("full_browser") else "自定义")
+                if len(names)>1:
+                    detail += f"  +{len(names)-1}"
+                tile = ProfileTile(self.profiles_frame, p["name"], [detail], self.profile_vars[p["id"]], profile_id=p["id"])
+                tile.grid(row=row+i//2, column=i%2, sticky="nsew",
+                          padx=(0,6) if i%2==0 else (6,0), pady=(0,10))
+            row += (len(group) + 1) // 2
+        if not visible:
+            tk.Label(self.profiles_frame, text="没有匹配的应用或网站", fg=C["muted"],
+                     bg=C["bg"], font=FONTS["ui"]).grid(columnspan=2, pady=24)
+        self.profile_canvas.yview_moveto(0)
 
     def selected_profiles(self):
         return [r["id"] for r in self.profiles if self.profile_vars.get(r["id"]) and self.profile_vars[r["id"]].get()]
@@ -573,7 +747,7 @@ class FlyApp:
         state="开启" if self.services_var.get() else "关闭"
         self.log(f"[SERVICES] 常用服务默认加速已{state}。")
         if self.core.is_running():
-            self.log("[SERVICES] 正在加速中，重新点“一键加速”后生效。")
+            self.log("[SERVICES] 正在加速中，重新应用后生效。")
 
     def _rotate_log_locked(self):
         if not self._log_file or not self._log_path:
@@ -668,7 +842,7 @@ class FlyApp:
                 threading.Thread(target=self._verify_core_worker, daemon=True).start()
 
         ok,detail=node_source_is_configured(PATHS)
-        self.source_var.set(f"就绪（{detail}）" if ok else f"未配置（{detail}）")
+        self.source_var.set(detail if ok else f"待配置（{detail}）")
         for warning in drain_config_warnings():
             self.log("[CONFIG] " + warning)
         self._refresh_subscription_info()
@@ -710,12 +884,17 @@ class FlyApp:
         self._render_usage()
         s=load_app_settings(PATHS)
         api=MihomoApi(int(s.get("controller_port",19090)), s.get("api_secret",""))
-        threading.Thread(target=self._traffic_loop,args=(stop, api, self._session_usage, self._session.spotify_domains),daemon=True).start()
+        threading.Thread(
+            target=self._traffic_loop,
+            args=(stop, api, self._session_usage, self._session.spotify_domains,
+                  self._session.selective is not None),
+            name="fly-traffic", daemon=True,
+        ).start()
 
-    def _traffic_loop(self, stop, api, totals, spotify_domains=()):
+    def _traffic_loop(self, stop, api, totals, spotify_domains=(), desktop_only=False):
         reported = set()
         if spotify_domains:
-            self.log("[SPOTIFY] 已开启连接采样。如客户端已打开，请从托盘完全退出 Spotify 后再打开。")
+            self.log("[SPOTIFY] 正在采样新连接。若客户端仍在复用旧连接，切换歌曲后再观察。")
         last=None
         meter=ConnectionMeter("FLY-JP")
         last_save=time.time()
@@ -736,10 +915,12 @@ class FlyApp:
                 proxied,direct=meter.feed(data)
                 if stop.is_set(): break
                 if spotify_domains:
-                    routes = spotify_routes(data, spotify_domains)
+                    routes = spotify_routes(data, () if desktop_only else spotify_domains)
                     for kind, route, network, received in sorted(routes - reported):
                         state = "已有回包" if received else "采样时暂无回包"
                         self.log(f"[SPOTIFY] {kind} {network} → {route} · {state}")
+                    if ("客户端", "FLY-JP", "TCP", True) in routes:
+                        self._ui(lambda: self._confirm_spotify(stop))
                     reported.update(routes)
                 self.usage.add(proxied,direct)
                 totals[0] += proxied
@@ -749,6 +930,12 @@ class FlyApp:
                     self.usage.save(); last_save=now
         finally:
             self.usage.save()
+
+    def _confirm_spotify(self, stop):
+        text = "Spotify 客户端 · 已观察到节点回包"
+        if (not stop.is_set() and "重试" not in self.status_var.get()
+                and self.client_status.get() != text):
+            self.client_status.set(text)
 
     def _verify_core_worker(self):
         try:
@@ -784,15 +971,33 @@ class FlyApp:
         self._core_installing=True
         self.core_var.set("自动下载/修复中...")
         self.log("[CORE] 正在使用固定可信归档修复/安装 Mihomo...")
+        def finish(repaired):
+            self._core_installing = False
+            if self._closing:
+                return
+            if repaired:
+                self.refresh_status()
+                return
+            # refresh_status() would immediately retry a failed download.
+            self._autostart_deadline = 0
+            if (PATHS.app / "launcher.exe.new").is_file():
+                hint = "内核修复失败。请完全退出 FLY（含系统托盘），再打开 launcher.exe，使用新版内置内核。"
+                self.core_var.set("请退出并重开 FLY")
+                self.log(f"[UPDATE] {hint}")
+                self.toast(hint, "warn")
+            else:
+                self.core_var.set("修复失败，请重试")
+
         def work():
+            repaired = False
             try:
                 download_core(PATHS,self.log)
                 self.core.invalidate_verify_cache()
+                repaired = True
             except Exception as e:
                 self.log(f"[CORE] 自动修复/下载失败：{e}（不会删除现有可执行文件）")
             finally:
-                self._core_installing=False
-                self._ui(self.refresh_status)
+                self._ui(lambda: finish(repaired))
         threading.Thread(target=work,daemon=True).start()
 
     def _autostart_when_core_ready(self):
@@ -811,16 +1016,22 @@ class FlyApp:
         self.root.after(500, self._autostart_when_core_ready)
 
     def open_settings(self):
-        SettingsWindow(self.root, PATHS, self.profiles, self.refresh_status)
+        def saved():
+            if self._session:
+                self._rule_revision += 1
+                self._update_launch_hint()
+            self.refresh_status()
+        SettingsWindow(self.root, PATHS, self.profiles, saved)
 
     def open_custom_sites(self):
         CustomSitesWindow(self.root, PATHS, self._custom_saved)
 
     def _custom_saved(self, select_id=None):
+        self._rule_revision += 1
         self.reload_profiles(first=False)
         if select_id and select_id in self.profile_vars:
             self.profile_vars[select_id].set(True)
-            self.log(f"[CUSTOM] 新增配置 {select_id} 已自动勾选；重新点“一键加速”即可生效。")
+            self.log(f"[CUSTOM] 新增配置 {select_id} 已自动勾选；重新应用即可生效。")
         else:
             self.log("[CUSTOM] 本地自定义配置已重新加载。")
 
@@ -831,10 +1042,12 @@ class FlyApp:
         self._autostart_deadline = 0
         selected=self.selected_profiles()
         effective=list(selected)
-        if self.services_var.get():
+        if not self.selective and self.services_var.get():
             effective+=[p["id"] for p in self.always_on if p["id"] not in effective]
         if not effective:
-            self.toast("请至少勾选一个分流配置（或开启常用服务默认加速）。","warn"); return
+            self.show_page("profiles")
+            self.toast("请至少选择一个应用或网站。", "warn")
+            return
         empty=[self.profile_by_id[p]["name"] for p in effective if not profile_has_effect(self.profile_by_id[p])]
         if empty:
             self.toast("以下配置没有任何有效分流规则，已拒绝启动："+"、".join(empty),"err"); return
@@ -847,18 +1060,27 @@ class FlyApp:
             self.toast("加速内核尚未通过完整性校验；FLY 不会在验证前执行它。","warn"); return
         ok,_=node_source_is_configured(PATHS)
         if not ok:
-            self.toast("请先在设置里配置你自己的节点/订阅。","warn"); return
+            self.open_settings()
+            return
         if self._session:
             self._request_stop(restart=True)
             return
         profiles = {pid: self.profile_by_id[pid] for pid in effective}
-        tun = any(needs_tun(p) for p in profiles.values())
+        selective = None
+        if self.selective:
+            try:
+                selective = SelectivePlan.compile(profiles.values(), load_app_settings(PATHS))
+            except ValueError as exc:
+                self.toast(str(exc), "err")
+                return
+        tun = self.selective or any(needs_tun(p) for p in profiles.values())
         elevate = tun and not is_admin()
         if elevate:
             self.log("[FLY] TUN 需要 UAC，仅授权给已验证的 mihomo.exe。")
+        self._active_rules = self._rule_state()
         self.status_var.set("启动中...")
         self.start_btn.configure(state="disabled")
-        self._session = RoutingSession(PATHS, self.core, self.sysproxy, self.log, self._session_event)
+        self._session = RoutingSession(PATHS, self.core, self.sysproxy, self.log, self._session_event, selective=selective)
         threading.Thread(target=self._session.run, args=(profiles, selected, tun, elevate),
                          name="fly-session", daemon=True).start()
 
@@ -891,6 +1113,8 @@ class FlyApp:
             if self._closing:
                 self._finish_close()
                 return
+            self.client_status.set("")
+            self._update_launch_hint()
             self.speed_chart.idle()
             self.node_var.set("-")
             self.delay_var.set("-")
@@ -908,13 +1132,25 @@ class FlyApp:
             return
         elif event == "status":
             self.status_var.set(data)
+        elif event == "paused":
+            self.status_var.set("无可用节点 · 正在重试")
+            self.client_status.set("")
+            self.node_var.set("已暂停")
+            self.delay_var.set("-")
         elif event == "node":
+            if session.selective is not None:
+                if "重试" in self.status_var.get() and session.selective.spotify:
+                    self.client_status.set("Spotify 客户端 · 已恢复测速")
+                self.status_var.set("分流运行中")
             name, delay = data
             self.node_var.set(name)
             self.delay_var.set(f"{delay} ms" if delay is not None else "unknown")
         elif event == "running":
-            self.status_var.set(f"加速中（{data} 项）")
+            self.status_var.set("分流运行中" if session.selective else f"加速中（{data} 项）")
             self.start_btn.configure(state="normal")
+            self._update_launch_hint()
+            if session.selective and session.selective.spotify:
+                self.client_status.set("Spotify 客户端 · 等待节点回包")
             self._start_traffic_monitor()
             self._refresh_subscription_info(force=True)
         elif event == "switched":

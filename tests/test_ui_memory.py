@@ -2,7 +2,9 @@
 import shutil, struct, sys, tempfile, threading, unittest
 from pathlib import Path
 
-from backend.config import Paths, ensure_private_files, load_app_settings, save_json, update_app_settings
+from backend.config import (
+    Paths, ensure_private_files, load_app_settings, save_json, selective_selection, update_app_settings,
+)
 from backend.app_icon import ico_bytes, render, write_icons
 from backend import win_tray
 
@@ -22,6 +24,48 @@ class UiMemorySettingsTests(unittest.TestCase):
         self.assertFalse(s["selection_saved"])
         self.assertEqual((s["window_geometry"], s["last_page"]), ("", "home"))
         self.assertTrue(s["close_to_tray"])
+
+    def test_selective_defaults_enable_every_eligible_rule(self):
+        eligible = ["spotify", "dmm", "twitter", "custom"]
+        self.assertEqual(selective_selection(load_app_settings(self.p), eligible), set(eligible))
+        save_json(self.p.app_settings, {"selected_profiles": ["nikke"], "selection_saved": True,
+                                        "services_enabled": False})
+        self.assertEqual(selective_selection(load_app_settings(self.p), eligible), set(eligible))
+
+    def test_preview_selection_survives_first_upgrade(self):
+        save_json(self.p.app_settings, {"selective_profiles": ["spotify", "deleted"]})
+        settings = load_app_settings(self.p)
+        self.assertEqual(selective_selection(settings, ["spotify", "twitter"]), {"spotify"})
+
+    def test_usage_page_is_remembered(self):
+        update_app_settings(self.p, {"last_page": "usage"})
+        self.assertEqual(load_app_settings(self.p)["last_page"], "usage")
+
+    def test_new_rules_default_on_but_previous_opt_out_stays_off(self):
+        update_app_settings(self.p, {
+            "selective_profiles": ["spotify", "deleted"],
+            "selective_known_profiles": ["spotify", "dmm", "deleted"],
+        })
+        settings = load_app_settings(self.p)
+        self.assertEqual(selective_selection(settings, ["spotify", "dmm", "new"]), {"spotify", "new"})
+
+    def test_deselect_all_survives_reload_including_large_custom_lists(self):
+        ids = [f"custom-{i}" for i in range(100)]
+        update_app_settings(self.p, {"selective_profiles": [], "selective_known_profiles": ids})
+        settings = load_app_settings(self.p)
+        self.assertEqual(selective_selection(settings, ids), set())
+        self.assertEqual(selective_selection(settings, ids + ["extra"]), {"extra"})
+        update_app_settings(self.p, {"selective_profiles": ids})
+        self.assertEqual(selective_selection(load_app_settings(self.p), ids), set(ids))
+
+    def test_snapshot_normalization_rejects_bad_ids(self):
+        save_json(self.p.app_settings, {
+            "selective_profiles": [" spotify ", "bogus,REJECT", "spotify", 1],
+            "selective_known_profiles": [" spotify ", "not valid", "twitter", "spotify", None],
+        })
+        settings = load_app_settings(self.p)
+        self.assertEqual(settings["selective_profiles"], ["spotify"])
+        self.assertEqual(settings["selective_known_profiles"], ["spotify", "twitter"])
 
     def test_round_trip(self):
         update_app_settings(self.p, {"selected_profiles": ["gbf", "dmm"], "selection_saved": True,

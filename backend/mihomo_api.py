@@ -51,6 +51,9 @@ class MihomoApi:
     def get_group(self, group="FLY-JP"):
         return self._request("GET", f"/proxies/{urllib.parse.quote(group, safe='')}")
 
+    def active_config(self):
+        return self._request("GET", "/configs", timeout=0.7)
+
     def connections(self):
         return self._request("GET", "/connections", timeout=5)
 
@@ -161,7 +164,7 @@ class JapanNodeSelector:
     def __init__(self, api, log, keywords=None, test_urls=None, required_urls=None,
                  test_url="https://www.gstatic.com/generate_204", timeout_ms=5000,
                  light_url="https://www.gstatic.com/generate_204",
-                 cancel_event=None, total_timeout_s=35, optional_urls=None):
+                 cancel_event=None, total_timeout_s=35, optional_urls=None, fallback_url=None):
         self.api, self.log = api, log
         self.keywords = keywords
         source = required_urls if required_urls is not None else test_urls
@@ -170,6 +173,7 @@ class JapanNodeSelector:
         self.light_url = str(light_url or test_url or "https://www.gstatic.com/generate_204").strip()
         self.test_urls = self.required_urls or [self.light_url]
         self.test_url = self.test_urls[0]
+        self.fallback_url = fallback_url
         # 用户自己添加的网站：首页是否响应测速请求不可控（只支持 http、慢、
         # 屏蔽探测……）。这类目标只用来给节点排序，测不通不会让节点判为不可用，
         # 否则一个不响应探测的首页就能让加速永远无法启动。
@@ -193,7 +197,9 @@ class JapanNodeSelector:
         nodes = data.get("all", []) if isinstance(data, dict) else []
         out, seen = [], set()
         for n in nodes:
-            if isinstance(n, str) and n not in seen and looks_like_japan(n, self.keywords):
+            if (isinstance(n, str) and n not in seen
+                    and n.upper() not in {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"}
+                    and looks_like_japan(n, self.keywords)):
                 out.append(n); seen.add(n)
         return out
 
@@ -232,7 +238,7 @@ class JapanNodeSelector:
         """
         return self.measure_detail(node)[0]
 
-    def measure_detail(self, node):
+    def measure_detail(self, node, *, required_delay_only=False, deadline=None):
         """Return (delay, failed_optional_urls); required targets raise on failure."""
         self._check_cancelled()
         urls = self.required_urls or [self.light_url]
@@ -242,9 +248,16 @@ class JapanNodeSelector:
             try:
                 delays.append(self.api.delay(node, url, self.timeout_ms))
             except Exception as e:
+                # Only multi-service selective routing sets this. Legacy mode
+                # and a lone service still require the original service URL.
+                if self.fallback_url and len(urls) == 1:
+                    self._check_cancelled()
+                    if deadline is None or time.monotonic() < deadline:
+                        return self.api.delay(node, self.fallback_url, self.timeout_ms), []
                 raise MihomoApiError(f"{url}: {e}") from e
         if not delays:
             raise MihomoApiError("No latency target")
+        required_delay = max(delays)
         missed = []
         for url in self.optional_urls:
             self._check_cancelled()
@@ -256,26 +269,78 @@ class JapanNodeSelector:
                 missed.append(url)
             except Exception:
                 missed.append(url)
-        return max(delays), missed
+        return (required_delay if required_delay_only else max(delays)), missed
 
     def measure_light(self, node):
         # Keep watchdog/sticky service-aware. A target service being blocked is
         # a real failure even when Google's 204 endpoint still answers.
         return self.measure(node)
 
-    def _measure(self, node):
+    def _measure(self, node, *, required_delay_only=False, deadline=None):
         try:
-            delay, missed = self.measure_detail(node)
+            delay, missed = self.measure_detail(
+                node, required_delay_only=required_delay_only, deadline=deadline)
             return node, delay, missed
         except Exception as e:
             return node, None, str(e)
 
-    def _commit_selection(self, chosen, group):
+    def commit_selection(self, chosen, group):
         self._check_cancelled()
         self.api.select(chosen, group)
         now = self.api.get_group(group).get("now")
         if now != chosen:
             raise MihomoApiError(f"Switch failed: expected {chosen!r}, got {now!r}")
+
+    def probe_candidates(self, nodes, *, report=True, required_delay_only=False, deadline=None):
+        """Return healthy (name, delay, optional misses) tuples without changing the group."""
+        self._check_cancelled()
+        extra = f" + {len(self.optional_urls)} optional target(s)" if self.optional_urls else ""
+        if report:
+            self.log(f"[JP] Found {len(nodes)} Japan candidate(s); testing {len(self.test_urls)} required target(s){extra}.")
+        results = []
+        jobs = queue.Queue()
+        output = queue.Queue()
+        for n in nodes:
+            jobs.put(n)
+
+        if deadline is None:
+            deadline = time.monotonic() + self.total_timeout_s
+
+        def worker():
+            while not self._cancelled() and time.monotonic() < deadline:
+                try:
+                    n = jobs.get_nowait()
+                except queue.Empty:
+                    return
+                output.put(self._measure(n, required_delay_only=required_delay_only, deadline=deadline))
+
+        # Daemon workers are deliberate: urllib/socket calls cannot be forcibly
+        # cancelled. Stop/close must not be held hostage by a stuck probe.
+        workers = [threading.Thread(target=worker, daemon=True)
+                   for _ in range(min(6, len(nodes)))]
+        for t in workers:
+            t.start()
+
+        completed = 0
+        while completed < len(nodes) and time.monotonic() < deadline:
+            self._check_cancelled()
+            try:
+                n, d, err = output.get(timeout=min(0.25, max(0.01, deadline-time.monotonic())))
+            except queue.Empty:
+                continue
+            completed += 1
+            if d is not None:
+                if report:
+                    note = f" (optional probe failed: {len(err)})" if err else ""
+                    self.log(f"[JP TEST {completed}/{len(nodes)}] {n}: {d} ms{note}")
+                results.append((n, d, len(err)))
+            elif report:
+                self.log(f"[JP TEST {completed}/{len(nodes)}] {n}: unavailable ({err})")
+        if completed < len(nodes):
+            self.log(f"[JP] 测速总时限 {self.total_timeout_s}s 已到；剩余探测线程将作为 daemon 自行结束。")
+
+        self._check_cancelled()
+        return results
 
     def auto_select(self, group="FLY-JP", wait_s=20, preferred=None,
                     sticky_max_delay_ms=1000, exclude=None):
@@ -290,7 +355,7 @@ class JapanNodeSelector:
                 if missed:
                     self.log("[JP] Last node did not answer an optional probe; re-selecting.")
                 elif d <= int(sticky_max_delay_ms):
-                    self._commit_selection(preferred, group)
+                    self.commit_selection(preferred, group)
                     self.log(f"[JP STICKY] {preferred} ({d} ms) — verified against selected service.")
                     return preferred, d
                 else:
@@ -298,48 +363,7 @@ class JapanNodeSelector:
             except Exception as e:
                 self.log(f"[JP] Last node unavailable ({e}); re-selecting.")
 
-        extra = f" + {len(self.optional_urls)} optional target(s)" if self.optional_urls else ""
-        self.log(f"[JP] Found {len(nodes)} Japan candidate(s); testing {len(self.test_urls)} required target(s){extra}.")
-        results = []
-        jobs = queue.Queue()
-        output = queue.Queue()
-        for n in nodes:
-            jobs.put(n)
-
-        def worker():
-            while not self._cancelled():
-                try:
-                    n = jobs.get_nowait()
-                except queue.Empty:
-                    return
-                output.put(self._measure(n))
-
-        # Daemon workers are deliberate: urllib/socket calls cannot be forcibly
-        # cancelled. Stop/close must not be held hostage by a stuck probe.
-        workers = [threading.Thread(target=worker, daemon=True)
-                   for _ in range(min(6, len(nodes)))]
-        for t in workers:
-            t.start()
-
-        completed = 0
-        deadline = time.time() + self.total_timeout_s
-        while completed < len(nodes) and time.time() < deadline:
-            self._check_cancelled()
-            try:
-                n, d, err = output.get(timeout=min(0.25, max(0.01, deadline-time.time())))
-            except queue.Empty:
-                continue
-            completed += 1
-            if d is not None:
-                note = f" (optional probe failed: {len(err)})" if err else ""
-                self.log(f"[JP TEST {completed}/{len(nodes)}] {n}: {d} ms{note}")
-                results.append((n, d, len(err)))
-            else:
-                self.log(f"[JP TEST {completed}/{len(nodes)}] {n}: unavailable ({err})")
-        if completed < len(nodes):
-            self.log(f"[JP] 测速总时限 {self.total_timeout_s}s 已到；剩余探测线程将作为 daemon 自行结束。")
-
-        self._check_cancelled()
+        results = self.probe_candidates(nodes)
         # 先比“可选目标测速通过几个”，再比延迟。
         healthy = sorted(results, key=lambda x: (x[2], x[1]))
         if not healthy:
@@ -348,7 +372,7 @@ class JapanNodeSelector:
         chosen, delay, missed = healthy[0]
         if missed:
             self.log("[JP] 所选节点部分可选目标未响应，已按通过数量和延迟选线。")
-        self._commit_selection(chosen, group)
+        self.commit_selection(chosen, group)
         self.log(f"[JP SELECT] {chosen} ({delay} ms)")
         return chosen, delay
 
@@ -366,7 +390,7 @@ class JapanNodeSelector:
                 continue
             try:
                 delay = self.measure(chosen)  # validate before changing traffic
-                self._commit_selection(chosen, group)
+                self.commit_selection(chosen, group)
                 self.log(f"[JP SWITCH] {current or '(none)'} -> {chosen} ({delay} ms)")
                 return chosen, delay
             except Exception as e:

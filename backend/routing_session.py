@@ -7,6 +7,8 @@ import threading
 from .config import load_app_settings, update_app_settings
 from .core_manager import DialFailureTracker
 from .launcher import log_hints
+from .selective import SelectivePlan
+from .selective_watch import SelectiveWatch
 from .mihomo_api import JapanNodeSelector, MihomoApi
 
 
@@ -58,7 +60,8 @@ def latency_targets(profiles):
 
 
 class RoutingSession:
-    def __init__(self, paths, core, proxy, log, emit):
+    def __init__(self, paths, core, proxy, log, emit, *, selective=None):
+        self.selective = selective
         self.paths, self.core, self.proxy = paths, core, proxy
         self.log, self.emit = log, emit
         self.cancel = threading.Event()
@@ -85,12 +88,23 @@ class RoutingSession:
 
     def _make_selector(self, settings, selected):
         required, optional = latency_targets(selected)
+        fallback = None
+        if self.selective is not None:
+            # One selected service can be tested directly. With multiple rules
+            # use the same lightweight probe for every node. Testing all sites
+            # would make one offline site disable all other applications.
+            optional = []
+            if len(selected) != 1 or len(required) != 1:
+                light = settings["latency_test_url"]
+                fallback = next((url for url in required if url != light), None)
+                required = [light]
         return JapanNodeSelector(
             MihomoApi(settings["controller_port"], settings["api_secret"]),
             self.log,
             keywords=settings["jp_keywords"],
             required_urls=required,
             optional_urls=optional,
+            fallback_url=fallback,
             timeout_ms=settings["latency_timeout_ms"],
             light_url=settings["latency_test_url"],
             cancel_event=self.cancel,
@@ -110,30 +124,48 @@ class RoutingSession:
                 return
             self.log("[FLY] 本次加速：" + "、".join(p["name"] for p in profiles.values()))
             self.emit(self, "status", "启动内核...")
-            self.core.start(list(profiles), elevate=elevate, cancel_event=self.cancel)
+            if self.selective is not None:
+                plan = SelectivePlan.compile(profiles.values(), load_app_settings(self.paths))
+                if not tun or plan != self.selective or tuple(selected) != plan.ids:
+                    raise ValueError("选择性 TUN 配置与本次勾选项不一致。")
+                self.core.start(list(profiles), elevate=elevate, cancel_event=self.cancel, selective=plan)
+            else:
+                self.core.start(list(profiles), elevate=elevate, cancel_event=self.cancel)
             if self.cancel.is_set():
                 return
             self.emit(self, "status", "检测日本节点...")
             settings = load_app_settings(self.paths)
             selector = self._make_selector(settings, [profiles[pid] for pid in selected])
-            node = selector.auto_select(
-                "FLY-JP",
-                wait_s=20,
-                preferred=settings.get("last_node") or None,
-                sticky_max_delay_ms=settings["sticky_max_delay_ms"],
-            )
+            if self.selective is not None:
+                watchdog = SelectiveWatch(
+                    selector, self._publish_node, self.stop, self._wake, self._selection,
+                    on_pause=lambda: self.emit(self, "paused", None),
+                )
+                node = watchdog.start()
+                watch = watchdog.run
+            else:
+                watch = self._watchdog
+                node = selector.auto_select(
+                    "FLY-JP",
+                    wait_s=20,
+                    preferred=settings.get("last_node") or None,
+                    sticky_max_delay_ms=settings["sticky_max_delay_ms"],
+                )
             if self.cancel.is_set():
                 return
-            if not tun:
+            if self.selective is None and not tun:
                 self.proxy.enable(int(settings["mixed_port"]))
                 proxy_enabled = True
             if self.cancel.is_set():
                 return
             self.selector = selector
             self._publish_node(*node)
-            log_hints(self.paths, selected, self.log, profiles=profiles)
+            if self.selective is None:
+                log_hints(self.paths, selected, self.log, profiles=profiles)
+            else:
+                self.log("[FLY] 选择性 TUN 已就绪。未命中连接由内核直连，未启用系统代理或 DNS 劫持。")
             self.emit(self, "running", len(profiles))
-            threading.Thread(target=self._watchdog, name="fly-watchdog", daemon=True).start()
+            threading.Thread(target=watch, name="fly-watchdog", daemon=True).start()
             self.cancel.wait()
         except Exception as exc:
             if not self.cancel.is_set():
@@ -160,7 +192,8 @@ class RoutingSession:
         if self.cancel.is_set():
             return
         try:
-            update_app_settings(self.paths, {"last_node": str(name)})
+            if self.selective is None:
+                update_app_settings(self.paths, {"last_node": str(name)})
         except OSError as exc:
             self.log(f"[CONFIG] 无法保存节点：{exc}")
         self.emit(self, "node", (name, delay))

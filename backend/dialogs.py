@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import win_tray
 from .config import (
+    _valid_http_url,
     ensure_private_files,
     list_routing_profiles,
     load_app_settings,
@@ -28,8 +29,9 @@ class SettingsWindow(tk.Toplevel):
     def __init__(self, master, paths, profiles, on_saved):
         super().__init__(master)
         self.paths = paths
-        self.title("FLY - 节点 / 应用设置")
-        self.geometry("740x740")
+        self.title("FLY · 设置")
+        self.geometry("680x560")
+        self.minsize(600, 524)
         style_toplevel(self)
         ensure_private_files(self.paths)
         src = load_node_source(self.paths)
@@ -44,84 +46,171 @@ class SettingsWindow(tk.Toplevel):
         exes = app.get("game_exes", {})
         self.exe_vars = {r["id"]: tk.StringVar(value=str(exes.get(r["id"], ""))) for r in self.tun_profiles}
 
-        f = ttk.Frame(self, padding=14)
-        f.pack(fill="both", expand=True)
-        ttk.Button(f, text="保存", style="Accent.TButton", command=self.save).pack(
-            side="bottom", anchor="e", pady=(14, 0)
-        )
-        box = ttk.LabelFrame(f, text="你的节点来源", padding=10)
-        box.pack(fill="x")
-        ttk.Radiobutton(box, text="本地 private\\nodes.yaml", variable=self.mode, value="file").pack(
-            anchor="w"
-        )
-        ttk.Radiobutton(
-            box,
-            text="Clash/Mihomo 订阅 URL（可填多条，每行一个；节点合并使用，一家挂了自动用另一家）",
-            variable=self.mode,
-            value="subscription",
-        ).pack(anchor="w", pady=(8, 0))
-        self.sub_text = tk.Text(
-            box,
-            height=3,
-            font=FONTS["mono"],
-            relief="flat",
-            bd=0,
-            bg=C["card"],
-            highlightthickness=1,
-            highlightbackground=C["border"],
-            highlightcolor=C["accent"],
-            padx=8,
-            pady=6,
-        )
-        self.sub_text.pack(fill="x", pady=(7, 0))
-        self.sub_text.insert("1.0", "\n".join(self._sub_urls))
-        ttk.Button(
-            box, text="打开 nodes.yaml", command=lambda: os.startfile(str(self.paths.nodes_yaml))
-        ).pack(anchor="w", pady=(10, 0))
+        style = ttk.Style(self)
+        style.configure("Settings.TNotebook", background=C["bg"], borderwidth=0)
+        style.configure("Settings.TNotebook.Tab", font=FONTS["ui_b"], padding=(16, 9),
+                        background=C["bg"], foreground=C["subtext"], borderwidth=0)
+        style.map("Settings.TNotebook.Tab",
+                  padding=[("selected", (16, 9)), ("!selected", (16, 9))],
+                  background=[("selected", C["accent_bg"]), ("active", C["card_alt"])],
+                  foreground=[("selected", C["accent"]), ("active", C["text"])])
+        style.configure("Browse.TButton", background=C["card_alt"], foreground=C["accent"])
+        style.configure("Preferences.TFrame", background=C["card"])
+        style.configure("Preferences.TLabel", background=C["card"])
+        style.configure("Preferences.TRadiobutton", background=C["card"])
+        style.map("Preferences.TRadiobutton", background=[("active", C["card"])])
+        style.configure("Preferences.TCheckbutton", background=C["card"])
+        style.map("Preferences.TCheckbutton", background=[("active", C["card"])])
 
-        auto = ttk.LabelFrame(f, text="日本节点自动选择", padding=10)
-        auto.pack(fill="x", pady=(12, 0))
-        ttk.Label(
-            auto,
-            text="只筛选名称含 Japan / JPN / JP / 日本 / Tokyo / Osaka / 🇯🇵 的节点；选线与保活都会验证所选配置的服务目标，避免“Google 能通但游戏站点被挡”的假健康。",
-            wraplength=650,
-        ).pack(anchor="w")
-        rr = ttk.Frame(auto)
-        rr.pack(fill="x", pady=(10, 0))
-        ttk.Label(rr, text="超时 (ms)").pack(side="left")
-        ttk.Entry(rr, textvariable=self.timeout, width=10).pack(side="left", padx=(8, 18))
-        ttk.Label(rr, text="延迟不超过").pack(side="left")
-        ttk.Entry(rr, textvariable=self.sticky, width=10).pack(side="left", padx=(8, 4))
-        ttk.Label(rr, text="ms 时沿用上次节点").pack(side="left")
+        body = ttk.Frame(self, padding=(20, 18))
+        body.pack(fill="both", expand=True)
+        footer = ttk.Frame(body)
+        footer.pack(side="bottom", fill="x", pady=(16, 0))
+        ttk.Button(footer, text="保存设置", style="Accent.TButton", command=self.save).pack(side="right")
+        ttk.Button(footer, text="取消", command=self.destroy).pack(side="right", padx=(0, 10))
+        ttk.Label(footer, text="节点和进程设置将在下次连接时生效。", foreground=C["subtext"],
+                  font=FONTS["small"]).pack(side="left")
 
+        self.tabs = ttk.Notebook(body, style="Settings.TNotebook")
+        self.tabs.pack(fill="both", expand=True)
+        self.source_tab = self._tab("节点来源")
+        self._source_controls()
         if self.tun_profiles:
-            nk = ttk.LabelFrame(
-                f, text="TUN 配置的可执行文件（可选，仅用于按进程名分流，不会自动启动游戏）", padding=10
-            )
-            nk.pack(fill="x", pady=(12, 0))
-            for r in self.tun_profiles:
-                rr = ttk.Frame(nk)
-                rr.pack(fill="x", pady=(0, 6))
-                ttk.Label(rr, text=r["name"], width=22).pack(side="left")
-                ttk.Entry(rr, textvariable=self.exe_vars[r["id"]]).pack(side="left", fill="x", expand=True)
-                ttk.Button(rr, text="浏览...", command=lambda pid=r["id"]: self.browse(pid)).pack(
-                    side="left", padx=(8, 0)
-                )
+            self.exe_tab = self._tab("应用进程")
+            self._exe_controls()
+        self.options_tab = self._tab("连接与偏好")
+        self._option_controls()
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Control-s>", lambda e: self.save())
 
+    def _tab(self, name):
+        frame = ttk.Frame(self.tabs, padding=20, style="Preferences.TFrame")
+        self.tabs.add(frame, text=name)
+        return frame
+
+    @staticmethod
+    def _label(parent, text, heading=False, **kwargs):
+        return ttk.Label(parent, text=text, style="Preferences.TLabel",
+                         font=FONTS["h3" if heading else "ui"],
+                         foreground=C["text" if heading else "subtext"], **kwargs)
+
+    def _source_controls(self):
+        tab = self.source_tab
+        self._label(tab, "选择节点来源", heading=True).pack(anchor="w")
+        top = ttk.Frame(tab, style="Preferences.TFrame")
+        top.pack(fill="x", pady=(12, 0))
+        ttk.Radiobutton(top, text=r"本地文件   private\nodes.yaml", style="Preferences.TRadiobutton",
+                        variable=self.mode, value="file").pack(side="left")
+        ttk.Button(top, text="打开文件", style="Browse.TButton", command=self._open_nodes).pack(side="right")
+        tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=14)
+        ttk.Radiobutton(tab, text="Clash / Mihomo 订阅", style="Preferences.TRadiobutton",
+                        variable=self.mode, value="subscription").pack(anchor="w")
+        self._label(tab, "每行粘贴一个订阅链接，多个订阅将合并使用。").pack(anchor="w", pady=(5, 10))
+        self._label(tab, "订阅凭据保存在本机 private 目录，请勿分享。").pack(
+            side="bottom", anchor="w", pady=(10, 0))
+        area = ttk.Frame(tab, style="Preferences.TFrame")
+        area.pack(fill="both", expand=True)
+        scrollbar = ttk.Scrollbar(area, orient="vertical")
+        scrollbar.pack(side="right", fill="y")
+        self.sub_text = tk.Text(
+            area, height=4, width=1, wrap="char", font=FONTS["mono"], relief="flat",
+            bd=0, bg=C["card"], fg=C["text"], insertbackground=C["text"],
+            highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["accent"],
+            padx=10, pady=8, undo=True, yscrollcommand=scrollbar.set,
+        )
+        self.sub_text.pack(fill="both", expand=True)
+        scrollbar.configure(command=self.sub_text.yview)
+        self.sub_text.insert("1.0", "\n".join(self._sub_urls))
+        self.sub_text.edit_reset()
+        self.sub_text.edit_modified(False)
+        self.sub_text.bind("<<Modified>>", self._edited_urls)
+        self.sub_text.bind("<Tab>", lambda e: self._leave_urls())
+
+    def _leave_urls(self):
+        self.sub_text.tk_focusNext().focus_set()
+        return "break"
+
+    def _edited_urls(self, _event):
+        if self.sub_text.edit_modified():
+            if self.sub_text.get("1.0", "end-1c").strip():
+                self.mode.set("subscription")
+            self.sub_text.edit_modified(False)
+
+    def _open_nodes(self):
+        try:
+            os.startfile(str(self.paths.nodes_yaml))
+        except OSError:
+            toast(self, r"请用文本编辑器打开 private\nodes.yaml。", "warn")
+
+    def _exe_controls(self):
+        tab = self.exe_tab
+        self._label(tab, "附加进程（可选）", heading=True).pack(anchor="w")
+        self._label(tab, "留空使用内置规则。添加 EXE 只匹配进程名，不会启动应用。").pack(anchor="w", pady=(6, 12))
+        self._label(tab, "按需分流只匹配 Spotify.exe。为 Spotify 添加的进程仅在兼容模式生效。",
+                    wraplength=490).pack(side="bottom", anchor="w", pady=(12, 0))
+        scroll = ttk.Scrollbar(tab, orient="vertical")
+        canvas = tk.Canvas(tab, bg=C["card"], bd=0, highlightthickness=0, width=1, height=1,
+                           yscrollcommand=scroll.set)
+        scroll.configure(command=canvas.yview)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True)
+        fields = ttk.Frame(canvas, style="Preferences.TFrame")
+        window = canvas.create_window(0, 0, window=fields, anchor="nw")
+        fields.columnconfigure(1, weight=1)
+        fields.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+
+        def show_row(event):
+            top = event.widget.winfo_y()
+            bottom = top + event.widget.winfo_height()
+            first = canvas.canvasy(0)
+            if top < first or bottom > first + canvas.winfo_height():
+                canvas.yview_moveto(max(0, top - 6) / max(1, fields.winfo_height()))
+
+        def wheel(event):
+            if fields.winfo_height() > canvas.winfo_height():
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        for row, profile in enumerate(self.tun_profiles):
+            pid = profile["id"]
+            name = self._label(fields, profile["name"], wraplength=160)
+            name.grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
+            entry = ttk.Entry(fields, width=12, textvariable=self.exe_vars[pid])
+            entry.grid(row=row, column=1, sticky="ew", pady=2)
+            browse = ttk.Button(fields, text="浏览…", style="Browse.TButton", width=6,
+                                command=lambda pid=pid: self.browse(pid))
+            browse.grid(row=row, column=2, padx=10, pady=2)
+            entry.bind("<FocusIn>", show_row)
+            browse.bind("<FocusIn>", show_row)
+            for widget in (entry, name, browse):
+                widget.bind("<MouseWheel>", wheel)
+        fields.bind("<MouseWheel>", wheel)
+        canvas.bind("<MouseWheel>", wheel)
+
+    def _option_controls(self):
+        tab = self.options_tab
+        self._label(tab, "日本节点自动选择", heading=True).pack(anchor="w")
+        self._label(tab, "按需分流启动时选择测速通过且延迟最低的日本节点。每 60 秒复测当前节点和部分备选节点，连接异常或备选明显更快时自动切换。",
+                    wraplength=480).pack(anchor="w", pady=(8, 12))
+        form = ttk.Frame(tab, style="Preferences.TFrame")
+        form.pack(fill="x")
+        for row, (text, variable, note) in enumerate((
+            ("测速超时", self.timeout, "1,000 至 30,000 毫秒"),
+            ("沿用上次节点", self.sticky, "仅兼容模式，延迟不高于此值时沿用"),
+        )):
+            self._label(form, text).grid(row=row, column=0, sticky="w", pady=7)
+            ttk.Entry(form, textvariable=variable, width=8).grid(row=row, column=1, padx=10)
+            self._label(form, "ms").grid(row=row, column=2, padx=(0, 14))
+            self._label(form, note, wraplength=240).grid(row=row, column=3, sticky="w")
         if win_tray.available():
-            ttk.Checkbutton(
-                f,
-                variable=self.close_to_tray,
-                text="关闭或最小化窗口时收进系统托盘（右键托盘图标可退出 FLY）",
-            ).pack(anchor="w", pady=(12, 0))
-        ttk.Label(
-            f,
-            text="订阅 URL、UUID 等凭据只保存在本机 private\\ 目录，已被 Git 排除。FLY 不提供节点、账号、会员或 VPS 服务。",
-            wraplength=670,
-        ).pack(anchor="w", pady=(14, 0))
+            tk.Frame(tab, height=1, bg=C["border"]).pack(fill="x", pady=18)
+            self._label(tab, "系统托盘", heading=True).pack(anchor="w")
+            ttk.Checkbutton(tab, variable=self.close_to_tray, style="Preferences.TCheckbutton",
+                            text="关闭或最小化窗口时收进系统托盘").pack(anchor="w", pady=(10, 5))
+            self._label(tab, "右键点击托盘图标，选择「退出 FLY」即可完全退出。").pack(anchor="w")
 
     def browse(self, pid):
-        p = filedialog.askopenfilename(filetypes=[("Windows executable", "*.exe"), ("All files", "*.*")])
+        p = filedialog.askopenfilename(parent=self, filetypes=[("Windows 可执行文件", "*.exe"), ("所有文件", "*.*")])
         if p:
             self.exe_vars[pid].set(p)
 
@@ -129,17 +218,24 @@ class SettingsWindow(tk.Toplevel):
         try:
             timeout = int(self.timeout.get().strip())
             sticky = int(self.sticky.get().strip())
-            if timeout < 1000 or timeout > 30000 or sticky < 100:
+            if not 1000 <= timeout <= 30000 or not 100 <= sticky <= 60000:
                 raise ValueError
         except ValueError:
-            toast(self, "请输入有效数值：超时 1000–30000ms，沿用阈值 ≥100ms。", "err")
+            self.tabs.select(self.options_tab)
+            toast(self, "请设置测速超时为 1000–30000 ms，沿用阈值为 100–60000 ms。", "err")
             return
         urls = [u.strip() for u in self.sub_text.get("1.0", "end").splitlines() if u.strip()]
+        if self.mode.get() == "subscription" and (not urls or not all(map(_valid_http_url, urls))):
+            self.tabs.select(self.source_tab)
+            self.sub_text.focus_set()
+            toast(self, "请填写有效的 HTTP 或 HTTPS 订阅链接，每行一个。", "err")
+            return
         values = {}
         for pid, var in self.exe_vars.items():
             value = var.get().strip()
             name = Path(value).name if value else ""
             if any(ch in name for ch in (",", "#", "\n", "\r")):
+                self.tabs.select(self.exe_tab)
                 toast(self, f"可执行文件名含分流规则不允许的字符：{name}", "err")
                 return
             values[pid] = value
