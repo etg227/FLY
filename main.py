@@ -16,7 +16,7 @@ from backend.core_installer import (
 )
 from backend.core_manager import CoreManager
 from backend.dialogs import SettingsWindow, CustomSitesWindow
-from backend.routing_session import RoutingSession
+from backend.routing_session import RoutingSession, spotify_routes
 from backend.instance_lock import SingleInstance
 from backend.mihomo_api import MihomoApi
 from backend.privacy import redact_log_line
@@ -62,7 +62,8 @@ class FlyApp:
             self._log_file.flush()
         except OSError:
             pass
-        schedule_launcher_replace(PATHS.app, self.log)
+        if (PATHS.app / "launcher.exe.new").is_file():
+            self.log("[UPDATE] 新启动器已就绪，将在完全退出 FLY 后替换。")
         self.core = CoreManager(PATHS, self.log)
         self.sysproxy = SystemProxy(PATHS.runtime / "sysproxy_backup.json", self.log)
         self._callbacks = queue.SimpleQueue()
@@ -709,9 +710,12 @@ class FlyApp:
         self._render_usage()
         s=load_app_settings(PATHS)
         api=MihomoApi(int(s.get("controller_port",19090)), s.get("api_secret",""))
-        threading.Thread(target=self._traffic_loop,args=(stop, api, self._session_usage),daemon=True).start()
+        threading.Thread(target=self._traffic_loop,args=(stop, api, self._session_usage, self._session.spotify_domains),daemon=True).start()
 
-    def _traffic_loop(self, stop, api, totals):
+    def _traffic_loop(self, stop, api, totals, spotify_domains=()):
+        reported = set()
+        if spotify_domains:
+            self.log("[SPOTIFY] 已开启连接采样。如客户端已打开，请从托盘完全退出 Spotify 后再打开。")
         last=None
         meter=ConnectionMeter("FLY-JP")
         last_save=time.time()
@@ -731,6 +735,12 @@ class FlyApp:
                 last=(now,up,down)
                 proxied,direct=meter.feed(data)
                 if stop.is_set(): break
+                if spotify_domains:
+                    routes = spotify_routes(data, spotify_domains)
+                    for kind, route, network, received in sorted(routes - reported):
+                        state = "已有回包" if received else "采样时暂无回包"
+                        self.log(f"[SPOTIFY] {kind} {network} → {route} · {state}")
+                    reported.update(routes)
                 self.usage.add(proxied,direct)
                 totals[0] += proxied
                 totals[1] += direct
@@ -988,6 +998,9 @@ def main():
         root=tk.Tk()
         FlyApp(root,initial,args.autostart)
         root.mainloop()
+        # A frozen process can reopen its own EXE for every lazy PYZ import.
+        # Keep the archive stable throughout the UI session, including tray mode.
+        schedule_launcher_replace(PATHS.app)
     finally:
         guard.close()
 

@@ -49,3 +49,29 @@ class SpotifyTests(unittest.TestCase):
         self.assertLess(cfg.index("192.168.0.0/16,DIRECT"), cfg.index("Spotify.exe"))
         self.assertTrue(cfg.rstrip().endswith("- MATCH,DIRECT"))
         self.assertEqual(cfg.count("- MATCH,"), 1)
+
+    def test_quic_fallback_is_scoped_to_the_selected_desktop_process(self):
+        block = "AND,((NETWORK,udp),(DST-PORT,443),(PROCESS-NAME,Spotify.exe)),REJECT"
+        cfg = self.config(["spotify"])
+        self.assertLess(cfg.index("192.168.0.0/16,DIRECT"), cfg.index(block))
+        self.assertLess(cfg.index(block), cfg.index("PROCESS-NAME,Spotify.exe,FLY-JP"))
+        self.assertNotIn(block, self.config(["discord"]))
+        self.assertNotIn("DST-PORT,4070,FLY-JP", cfg)
+
+    def test_desktop_probe_is_optional_and_opt_in(self):
+        from backend.routing_session import SPOTIFY_DISCOVERY, latency_targets
+        required, optional = latency_targets([self.profiles["spotify"]])
+        self.assertIn("https://open.spotify.com/robots.txt", required)
+        self.assertEqual([SPOTIFY_DISCOVERY], optional)
+        self.assertNotIn(SPOTIFY_DISCOVERY, latency_targets([self.profiles["discord"]])[1])
+
+    def test_spotify_sampling_filters_unrelated_and_sensitive_fields(self):
+        from backend.routing_session import spotify_routes
+        domains = self.profiles["spotify"]["domains"]
+        rows = [{"metadata": {"processPath": r"C:\Private\SPOTIFY.EXE", "network": "tcp"},
+                 "chains": ["sensitive node name", "FLY-JP"], "download": 32},
+                {"metadata": {"host": "ap.spotify.com", "network": "udp"}, "chains": ["DIRECT"]},
+                {"metadata": {"host": "notspotify.com", "network": "tcp"}, "chains": ["DIRECT"]},
+                {}, None]
+        self.assertEqual(spotify_routes({"connections":rows}, domains),
+                         {("客户端","FLY-JP","TCP",True), ("服务域名","DIRECT","UDP",False)})

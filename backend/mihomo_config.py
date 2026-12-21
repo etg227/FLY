@@ -216,6 +216,10 @@ def build_runtime_config(paths: Paths, profile_ids, log=None, with_digest=False,
             lines.append(f"  - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,{d})),REJECT")
         for k in keywords:
             lines.append(f"  - AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-KEYWORD,{k})),REJECT")
+        # Cached IPs can lack a host at routing time. Keep Spotify's QUIC
+        # on the same TCP fallback policy as its known domains.
+        if any(p.get("id") == "spotify" and p.get("source") == "builtin" for p in profiles):
+            lines.append("  - AND,((NETWORK,udp),(DST-PORT,443),(PROCESS-NAME,Spotify.exe)),REJECT")
         if full_browser:
             for b in BROWSER_PROCESSES:
                 lines.append(f"  - AND,((NETWORK,udp),(DST-PORT,443),(PROCESS-NAME,{b})),REJECT")

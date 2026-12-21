@@ -21,7 +21,7 @@ def schedule_launcher_replace(root: Path, log=lambda m: None):
     启动器自身的修复也就永远到不了用户手里。
 
     现在在当前进程里直接：launcher.exe → launcher.exe.old.<随机>，再把 .new
-    移到 launcher.exe。正在运行的旧进程不受影响，下次启动用的就是新启动器。
+    移到 launcher.exe。必须等 GUI 主循环结束后再调用，避免旧进程延迟加载模块时读到新归档。
     不起外部进程、不落临时脚本，也就不存在临时目录被锁或提权相关的问题。
     """
     root = Path(root)

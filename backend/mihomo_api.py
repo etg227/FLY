@@ -288,7 +288,7 @@ class JapanNodeSelector:
             try:
                 d, missed = self.measure_detail(preferred)
                 if missed:
-                    self.log("[JP] Last node did not answer the custom site probe; re-selecting.")
+                    self.log("[JP] Last node did not answer an optional probe; re-selecting.")
                 elif d <= int(sticky_max_delay_ms):
                     self._commit_selection(preferred, group)
                     self.log(f"[JP STICKY] {preferred} ({d} ms) — verified against selected service.")
@@ -298,7 +298,7 @@ class JapanNodeSelector:
             except Exception as e:
                 self.log(f"[JP] Last node unavailable ({e}); re-selecting.")
 
-        extra = f" + {len(self.optional_urls)} custom-site target(s)" if self.optional_urls else ""
+        extra = f" + {len(self.optional_urls)} optional target(s)" if self.optional_urls else ""
         self.log(f"[JP] Found {len(nodes)} Japan candidate(s); testing {len(self.test_urls)} required target(s){extra}.")
         results = []
         jobs = queue.Queue()
@@ -331,7 +331,7 @@ class JapanNodeSelector:
                 continue
             completed += 1
             if d is not None:
-                note = f" (custom site probe failed: {len(err)})" if err else ""
+                note = f" (optional probe failed: {len(err)})" if err else ""
                 self.log(f"[JP TEST {completed}/{len(nodes)}] {n}: {d} ms{note}")
                 results.append((n, d, len(err)))
             else:
@@ -340,15 +340,14 @@ class JapanNodeSelector:
             self.log(f"[JP] 测速总时限 {self.total_timeout_s}s 已到；剩余探测线程将作为 daemon 自行结束。")
 
         self._check_cancelled()
-        # 先比“自定义网站测速通过几个”，再比延迟。
+        # 先比“可选目标测速通过几个”，再比延迟。
         healthy = sorted(results, key=lambda x: (x[2], x[1]))
         if not healthy:
             raise MihomoApiError("没有任何通过所选服务健康检查的日本节点；保持加速未启动。")
 
         chosen, delay, missed = healthy[0]
         if missed:
-            self.log("[JP] 自定义网站的首页在所有日本节点上都没有响应测速请求，已按其余目标选线。"
-                     "加速照常生效；如果该网站仍打不开，请检查网址是否填对，或换个节点试试。")
+            self.log("[JP] 所选节点部分可选目标未响应，已按通过数量和延迟选线。")
         self._commit_selection(chosen, group)
         self.log(f"[JP SELECT] {chosen} ({delay} ms)")
         return chosen, delay

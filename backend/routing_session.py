@@ -10,12 +10,49 @@ from .launcher import log_hints
 from .mihomo_api import JapanNodeSelector, MihomoApi
 
 
+SPOTIFY_DISCOVERY = "https://apresolve.spotify.com/?type=accesspoint&type=spclient&type=dealer"
+
+
+def spotify_routes(data, domains):
+    """Bounded diagnostic categories only. No hosts, IPs, URLs or credentials."""
+    rows = data.get("connections") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return set()
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        meta, chains = row.get("metadata"), row.get("chains")
+        if not isinstance(meta, dict) or not isinstance(chains, list):
+            continue
+        proc = str(meta.get("process") or meta.get("processPath") or "").replace("\\", "/").split("/")[-1]
+        host = str(meta.get("host") or meta.get("sniffHost") or "").lower().rstrip(".")
+        if proc.casefold() == "spotify.exe":
+            kind = "客户端"
+        elif host and any(host == d or host.endswith("." + d) for d in domains):
+            kind = "服务域名"
+        else:
+            continue
+        route = "FLY-JP" if "FLY-JP" in chains else "DIRECT" if "DIRECT" in chains else "其他"
+        network = str(meta.get("network", "")).upper()
+        if network not in ("TCP", "UDP"):
+            network = "未知协议"
+        try:
+            received = int(row.get("download") or 0) > 0
+        except (TypeError, ValueError, OverflowError):
+            received = False
+        seen.add((kind, route, network, received))
+    return seen
+
+
 def latency_targets(profiles):
     """Custom homepages are ranking hints, never a condition for starting."""
     required, optional = [], []
     for profile in profiles:
         urls = optional if profile.get("source") == "custom" else required
         urls.extend(profile.get("latency_test_urls", ()))
+        if profile.get("source") == "builtin" and profile.get("id") == "spotify":
+            optional.append(SPOTIFY_DISCOVERY)
     required = list(dict.fromkeys(u for u in required if u))
     return required, [u for u in dict.fromkeys(optional) if u and u not in required]
 
@@ -31,6 +68,7 @@ class RoutingSession:
         self._reason = None
         self._reason_lock = threading.Lock()
         self.selector = None
+        self.spotify_domains = ()
 
     def stop(self, reason=None):
         """May be called from Tk, the process watcher or the watchdog."""
@@ -61,6 +99,9 @@ class RoutingSession:
 
     def run(self, profiles, selected, tun, elevate):
         """Run in a worker. The UI starts a successor only after 'stopped'."""
+        spotify = profiles.get("spotify") or {}
+        if spotify.get("source") == "builtin":
+            self.spotify_domains = tuple(spotify.get("domains", ()))
         proxy_enabled = False
         self.core.on_exit = lambda code: self.stop(f"内核异常退出（退出码 {code}）")
         self.core.on_line = self._on_line
