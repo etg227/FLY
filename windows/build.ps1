@@ -11,6 +11,7 @@ try {
     if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $digest) { throw 'Mihomo archive did not match the expected SHA-256.' }
     $dest = Join-Path $PSScriptRoot 'artifacts/FLY'
     if (Test-Path $dest) { throw 'Move the previous artifacts/FLY directory before building.' }
+    $env:FLY_TEST_CORE_ZIP = $archive
     dotnet run --project Fly.Checks -c Release
     if ($LASTEXITCODE) { throw 'Core checks failed' }
     dotnet publish Fly.Desktop -c Release -p:Platform=x64 -r win-x64 -o $dest
