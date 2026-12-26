@@ -1,0 +1,33 @@
+# Run with PowerShell 7, Windows x64 and the .NET 10 SDK.
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+try {
+    $archive = Join-Path $PSScriptRoot 'core/mihomo-verified.zip'
+    $digest = '41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962'
+    New-Item -ItemType Directory -Force core | Out-Null
+    if (!(Test-Path $archive)) {
+        Invoke-WebRequest 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-v1-v1.19.35.zip' -OutFile $archive
+    }
+    if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $digest) { throw 'Mihomo archive did not match the expected SHA-256.' }
+    $dest = Join-Path $PSScriptRoot 'artifacts/FLY'
+    if (Test-Path $dest) { throw 'Move the previous artifacts/FLY directory before building.' }
+    dotnet run --project Fly.Checks -c Release
+    if ($LASTEXITCODE) { throw 'Core checks failed' }
+    dotnet publish Fly.Desktop -c Release -p:Platform=x64 -r win-x64 -o $dest
+    if ($LASTEXITCODE) { throw 'Publish failed' }
+    Copy-Item ../LICENSE $dest
+    foreach ($asset in 'FLY.exe', 'Assets/flight-378.png', 'rules/spotify.json', 'core/mihomo-verified.zip', 'Microsoft.UI.Xaml.dll') {
+        if (!(Test-Path (Join-Path $dest $asset))) { throw "Missing $asset" }
+    }
+    $app = Start-Process (Join-Path $dest 'FLY.exe') -ArgumentList '--smoke' -WorkingDirectory $dest -PassThru
+    if (!$app.WaitForExit(45000)) { $app.Kill(); throw 'UI smoke timed out' }
+    if (Test-Path "$dest/smoke.txt") { Get-Content "$dest/smoke.txt" }
+    if ($app.ExitCode -ne 0 -or !(Test-Path "$dest/smoke.txt") -or (Get-Content "$dest/smoke.txt" -Tail 1) -ne 'OK') {
+        throw "UI smoke failed ($($app.ExitCode))"
+    }
+    Remove-Item "$dest/smoke.txt"
+    foreach ($name in 'private', 'runtime') {
+        if (Test-Path (Join-Path $dest $name)) { throw "Unexpected $name directory in preview package" }
+    }
+    Write-Host "Verified $dest"
+} finally { Pop-Location }
