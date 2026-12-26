@@ -16,7 +16,7 @@ internal sealed partial class MainWindow
         var local = new RadioButton { Content = "本地 YAML", IsChecked = !options.SubscriptionMode };
         var modes = Row(22, source, local);
         var nodes = Path.Combine(dataRoot, "private", "nodes.yaml");
-        var status = Label("当前文件 · nodes.yaml", 14, Ink, true);
+        var status = Label("本地副本 · nodes.yaml", 14, Ink, true);
         string? candidate = null;
 
         static TextBox Input(string header, string text) => new()
@@ -52,16 +52,15 @@ internal sealed partial class MainWindow
         choose = Command("选择文件", PickNodes);
         var offline = Stack(10, Across((-1, status), (0, choose)),
             Note("支持含 proxies 列表的 .yaml 或 .yml 文件，最大 16 MB。保存时才会替换本地副本。"));
-        void UpdateSource()
+        void UpdateSource(bool useLinks)
         {
-            bool useLinks = source.IsChecked == true;
             online.Visibility = Visible(useLinks);
             offline.Visibility = Visible(!useLinks);
             if (!useLinks) UpdatePrivacy(false);
         }
-        source.Checked += (_, _) => UpdateSource();
-        local.Checked += (_, _) => UpdateSource();
-        UpdateSource();
+        source.Checked += (_, _) => UpdateSource(true);
+        local.Checked += (_, _) => UpdateSource(false);
+        UpdateSource(options.SubscriptionMode);
         var provider = Surface(Stack(10, Label("节点来源", 16, Ink, true), modes, online, offline));
 
         var close = new ToggleSwitch { IsOn = options.CloseToTray, OnContent = "", OffContent = "", MinWidth = 0 };
@@ -174,6 +173,9 @@ internal sealed partial class MainWindow
 
     async Task SaveWithProviderAsync(string path, string body, Options next, Grid expectedPage)
     {
+        if (File.GetAttributes(Path.GetDirectoryName(path)!).HasFlag(FileAttributes.ReparsePoint) ||
+            (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)))
+            throw new InvalidDataException("本地节点目录或文件不能使用符号链接或联接点。");
         var staging = $"{path}.{Guid.NewGuid():N}.tmp";
         var backup = staging + ".bak";
         try

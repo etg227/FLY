@@ -38,18 +38,22 @@ internal sealed partial class MainWindow : FlyWindow
     internal MainWindow(string path)
     {
         dataRoot = path;
+        Program.Report("HWND");
         handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         Title = "FLY · WinUI 3";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "FLY.ico"));
         var queue = DispatcherQueue;
+        Program.Report("Profile");
         model = new Dashboard(path, Path.Combine(AppContext.BaseDirectory, "rules"),
             action => queue.TryEnqueue(() => { if (!closed) action(); }));
+        Program.Report("Chrome");
         Content = root;
         ExtendsContentIntoTitleBar = true;
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = ColorOf(0, 0);
         bar.ButtonForegroundColor = ColorOf(Ink);
         bar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        Program.Report("Search");
         var drag = new Grid { Background = Paint(0, 0), MinWidth = 16, Height = 52 };
         var box = new Grid { MaxWidth = 330, VerticalAlignment = V.Center };
         AutomationProperties.SetName(find, "搜索应用或网站");
@@ -82,13 +86,16 @@ internal sealed partial class MainWindow : FlyWindow
         root.SizeChanged += (_, e) =>
         {
             box.Width = Math.Clamp(e.NewSize.Width - 298, 124, 285);
+            if (wide == (e.NewSize.Width >= 760)) return;
             wide = e.NewSize.Width >= 760;
             UpdateHomeLayout();
             if (screen == Screen.Rules) Columns();
         };
-        SetTitleBar(drag);
+        Program.Report("Home controls");
         home = HomePage();
+        Program.Report("Attach root");
         root.Children.Add(Down((54, top), (0, notice), (-1, deck)));
+        SetTitleBar(drag);
         root.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape && screen != Screen.Home) { Go(Screen.Home); e.Handled = true; }
@@ -97,9 +104,12 @@ internal sealed partial class MainWindow : FlyWindow
         model.Changed += Render;
         model.Sampled += Rates;
         model.Logged += RefreshLog;
+        Program.Report("First render");
         Go(Screen.Home);
         Render();
+        Program.Report("Window size");
         Resize(false);
+        Program.Report("Ready for activation");
         if (!Program.Smoke) tray = new DesktopTray(handle, Show, Quit);
         AppWindow.Closing += (_, e) =>
         {

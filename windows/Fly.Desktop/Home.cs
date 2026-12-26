@@ -14,7 +14,6 @@ internal sealed partial class MainWindow
     readonly ProgressRing spinner = new() { Width = 17, Height = 17 };
     readonly Border dot = new() { CornerRadius = new(5), Height = 9, Width = 9 };
     readonly Button apply = new() { Content = "重新应用", CornerRadius = new(16) };
-    readonly Grid hero = new();
     Button action = null!, link = null!;
     Grid landing = null!;
     FrameworkElement controls = null!, intro = null!, connection = null!;
@@ -77,15 +76,7 @@ internal sealed partial class MainWindow
         landing = Down((0, intro), (-1, plane), (0, connection), (0, controls));
         landing.Margin = new(16, 7, 16, 14);
         landing.MaxWidth = 1100;
-        foreach (var panel in new[] { dock, launch })
-        {
-            var shadow = new ThemeShadow();
-            panel.Shadow = shadow;
-            panel.Translation = new(0, 0, 22);
-            shadow.Receivers.Add(hero);
-        }
-        hero.Margin = new(0);
-        return new Grid { Children = { hero, landing } };
+        return landing;
     }
 
     Button Nav(string code, string title, Screen target)
@@ -156,7 +147,7 @@ internal sealed partial class MainWindow
         if (state != previous)
         {
             action.Background = model.Active ? Gradient(0xC7F5EB, 0xF4FAFF) : Gradient(0xC9E6FF, 0xF3F9FF);
-            Motion.Spring(plane, "Translation", running ? new(8, -12, 0) : waiting ? new(-5, 6, 0) : Vector3.Zero, 480);
+            if (previous != null) Motion.Spring(plane, "Translation", running ? new(8, -12, 0) : waiting ? new(-5, 6, 0) : Vector3.Zero, 480);
             previous = state;
         }
         if (model.Error != null && reported != model.Error) Message(model.Error, true);

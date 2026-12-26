@@ -53,6 +53,7 @@ public static class EngineChecks
         if (OperatingSystem.IsWindows())
         {
             // Validate a minimal offline profile as the current user. Never launch TUN from tests.
+            using var folder = WinProcess.LockDirectory(dir);
             using var host = new CoreHost(_ => { });
             await host.WriteConfigAsync(dir, "mode: rule\nrules:\n  - MATCH,DIRECT\n", default);
             var yaml = Directory.GetFiles(dir, "session-*.yaml").Single();

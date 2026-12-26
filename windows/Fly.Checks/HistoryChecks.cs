@@ -35,6 +35,9 @@ public static class HistoryChecks
                 }}
                 """);
             var history = new UsageHistory(root.FullName, clock);
+            var week = history.LastWeek();
+            Check(week.Length == 7 && week[0].Day == new DateOnly(2026, 5, 25) &&
+                week[6] == (new DateOnly(2026, 5, 31), 5L, 7L), "Week order and totals");
             Check(history.Totals(false) == (5, 7) && history.Totals(true) == (5, 19), "Read v0.11 day/month");
             void Add(long p, long d) => history.Sample(new Traffic(999, 808, p, d, true));
             history.BeginSession();

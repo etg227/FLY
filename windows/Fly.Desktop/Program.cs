@@ -65,6 +65,7 @@ public partial class App : Application
             Program.Report("Creating window");
             window = new MainWindow(path);
             window.Activate();
+            Program.Report("Activated");
             if (!Program.Smoke) return;
             await window.VerifyAsync();
             Directory.Delete(path, true);

@@ -15,6 +15,7 @@ internal sealed partial class MainWindow
     {
         if (!Program.Smoke) throw new InvalidOperationException();
         await Task.Delay(850);
+        Program.Report("Checking home geometry");
         if (root.ActualWidth < 340 || action.ActualWidth < 300 ||
             plane.Source is not BitmapImage { PixelWidth: > 0 })
             throw new InvalidOperationException($"Home layout or paper plane failed: {root.ActualWidth}, {action.ActualWidth}");
