@@ -31,6 +31,8 @@ internal sealed partial class MainWindow : FlyWindow
     FrameworkElement? page;
     Screen screen;
     int messageId;
+    readonly Dictionary<FrameworkElement, int> transitions = new();
+    int revision;
     bool wide, quitting, closed;
     bool skipFind;
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint window);
@@ -173,13 +175,19 @@ internal sealed partial class MainWindow : FlyWindow
             Screen.Logs => LogPage(),
             _ => home
         };
-        if (deck.Children.Contains(page)) deck.Children.Remove(page);
+        transitions.Remove(page);
+        bool alreadyVisible = deck.Children.Contains(page);
+        if (alreadyVisible) Canvas.SetZIndex(page, ++revision);
         else if (old != null)
         {
             page.Opacity = 0;
             page.Translation = new Vector3(next == Screen.Home ? -18 : 26, 6, 0);
         }
-        deck.Children.Add(page);
+        if (!alreadyVisible)
+        {
+            Canvas.SetZIndex(page, ++revision);
+            deck.Children.Add(page);
+        }
         page.IsHitTestVisible = true;
         if (old != null)
         {
@@ -196,8 +204,12 @@ internal sealed partial class MainWindow : FlyWindow
 
     async void RemoveAfterFade(FrameworkElement item)
     {
+        int token = ++revision;
+        transitions[item] = token;
         if (Motion.Enabled) await Task.Delay(155);
-        if (!closed && item != page) deck.Children.Remove(item);
+        if (closed || item == page || transitions.GetValueOrDefault(item) != token) return;
+        transitions.Remove(item);
+        deck.Children.Remove(item);
     }
 
     async void Message(string text, bool error = false)

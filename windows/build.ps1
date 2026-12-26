@@ -13,10 +13,11 @@ try {
     if (Test-Path $dest) { throw 'Move the previous artifacts/FLY directory before building.' }
     $env:FLY_TEST_CORE_ZIP = $archive
     dotnet run --project Fly.Checks -c Release
-    if ($LASTEXITCODE) { throw 'Core checks failed' }
+    $checksExit = $LASTEXITCODE
     dotnet publish Fly.Desktop -c Release -p:Platform=x64 -r win-x64 -o $dest
     if ($LASTEXITCODE) { throw 'Publish failed' }
     Copy-Item ../LICENSE $dest
+    Copy-Item README.md $dest
     foreach ($asset in 'FLY.exe', 'Assets/flight-378.png', 'rules/spotify.json', 'core/mihomo-verified.zip', 'Microsoft.UI.Xaml.dll') {
         if (!(Test-Path (Join-Path $dest $asset))) { throw "Missing $asset" }
     }
@@ -31,5 +32,6 @@ try {
     foreach ($name in 'private', 'runtime') {
         if (Test-Path (Join-Path $dest $name)) { throw "Unexpected $name directory in preview package" }
     }
+    if ($checksExit) { throw 'Core checks failed' }
     Write-Host "Verified $dest"
 } finally { Pop-Location }

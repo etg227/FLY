@@ -198,7 +198,7 @@ public static class ControllerChecks
                 await core.WaitForExitAsync();
             }
         }
-        finally { Directory.Delete(root, true); }
+        finally { await TestDirectory.CleanupAsync(root); }
     }
 
     private sealed class Stub : IAsyncDisposable

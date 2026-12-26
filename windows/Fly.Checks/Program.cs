@@ -33,5 +33,21 @@ finally
 {
     image?.Dispose();
     Environment.SetEnvironmentVariable("FLY_TEST_MIHOMO", original);
-    home?.Delete(true);
+    if (home != null) await TestDirectory.CleanupAsync(home.FullName);
+}
+
+static class TestDirectory
+{
+    // Windows can keep a just-exited process image or memory-mapped cache open briefly.
+    internal static async Task CleanupAsync(string path)
+    {
+        for (int attempt = 0; Directory.Exists(path); attempt++)
+        {
+            try { Directory.Delete(path, true); return; }
+            catch (Exception e) when (attempt < 15 && e is IOException or UnauthorizedAccessException)
+            {
+                await Task.Delay(150);
+            }
+        }
+    }
 }
