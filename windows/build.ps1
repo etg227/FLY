@@ -27,6 +27,7 @@ try {
         throw "UI smoke failed ($($app.ExitCode))"
     }
     Remove-Item "$dest/smoke.txt"
+    Move-Item "$dest/screens" "artifacts/screens"
     foreach ($name in 'private', 'runtime') {
         if (Test-Path (Join-Path $dest $name)) { throw "Unexpected $name directory in preview package" }
     }

@@ -182,7 +182,15 @@ public static class ControllerChecks
                 Require((await controller.SelectAsync(token)).Name == "JP2", "Mihomo fastest route");
                 Require((await controller.SwitchAsync(token)).Name == "JP1", "Mihomo manual switch");
                 _ = await controller.ReadTrafficAsync(token);
-                Console.WriteLine("Mihomo local selection, switch and connection snapshot passed");
+                slow.Online = fast.Online = false;
+                bool paused = false;
+                await controller.CheckRoutesAsync(false, node => paused = node == null, token);
+                Require(paused, "Mihomo did not pause the group on failure");
+                fast.Online = true;
+                bool restored = false;
+                await controller.CheckRoutesAsync(false, node => restored = node?.Name == "JP2", token);
+                Require(restored, "Mihomo did not restore after reconnection");
+                Console.WriteLine("Mihomo local selection, switch, counters, pause and recovery passed");
             }
             finally
             {
@@ -198,6 +206,7 @@ public static class ControllerChecks
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource _quit = new();
         private readonly Task _server;
+        public volatile bool Online = true;
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
         public Stub(Func<string, string, (int Status, string Body)>? handle, int latency = 0)
@@ -231,7 +240,7 @@ public static class ControllerChecks
                     Require(authenticated, "Missing controller authentication");
                     (status, body) = handle(start[..start.LastIndexOf(' ')], new string(request));
                 }
-                else if (start.StartsWith("CONNECT probe.invalid:80 ", StringComparison.Ordinal))
+                else if (Online && start.StartsWith("CONNECT probe.invalid:80 ", StringComparison.Ordinal))
                 {
                     await stream.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
                     // The core's unified-delay option sends a second HEAD over the same tunnel.

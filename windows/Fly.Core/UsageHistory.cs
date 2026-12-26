@@ -93,6 +93,19 @@ public sealed class UsageHistory
         }
     }
 
+    public (DateOnly Day, long Proxied, long Direct)[] LastWeek()
+    {
+        lock (stateLock)
+        {
+            var today = Today;
+            return Enumerable.Range(-6, 7).Select(offset => {
+                var date = today.AddDays(offset);
+                var bytes = days.GetValueOrDefault(date);
+                return (date, bytes.Proxied, bytes.Direct);
+            }).ToArray();
+        }
+    }
+
     public (long Proxied, long Direct) Totals(bool month)
     {
         lock (stateLock)

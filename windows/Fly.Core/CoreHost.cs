@@ -14,7 +14,8 @@ internal sealed class CoreHost(Action<string> log) : IDisposable
     private const string ExeSha = "91252a65f22b21fe9185872f38b58e793c994bd2a3749df2327612c827eef292";
     private readonly Stack<IDisposable> locks = new();
     private string? imageDir, config;
-    private FileStream? configLock;
+    private FileStream? configLock, imageLock;
+    private IDisposable? imageDirLock;
     private WinProcess? child;
 
     internal bool Exited => child is null || child.Exited;
@@ -88,6 +89,22 @@ internal sealed class CoreHost(Action<string> log) : IDisposable
         // Only our own generated configuration can survive a crash between UAC and API readiness.
         foreach (var file in Directory.EnumerateFiles(home, "session-*.yaml"))
             if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file)[8..], "N", out _)) File.Delete(file);
+        foreach (var dir in Directory.EnumerateDirectories(home, "bin-*"))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(dir)[4..], "N", out _)) continue;
+            // An abrupt exit can leave this one disposable image. Never recurse
+            // into directories, follow junctions or delete other files.
+            try
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                using (WinProcess.LockDirectory(dir)) File.Delete(Path.Combine(dir, "mihomo.exe"));
+                Directory.Delete(dir);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                log("上次运行的临时内核文件仍被占用。");
+            }
+        }
         var provider = Directory.CreateDirectory(Path.Combine(home, "provider"));
         locks.Push(WinProcess.LockDirectory(provider.FullName));
         return home;
@@ -127,10 +144,10 @@ internal sealed class CoreHost(Action<string> log) : IDisposable
         string archive = Path.Combine(AppContext.BaseDirectory, "core", "mihomo-verified.zip");
         if (!File.Exists(archive)) throw new InvalidOperationException("缺少随包内核，请重新解压完整的 FLY 安装包。");
         imageDir = Directory.CreateDirectory(Path.Combine(home, $"bin-{Guid.NewGuid():N}")).FullName;
-        locks.Push(WinProcess.LockDirectory(imageDir));
+        imageDirLock = WinProcess.LockDirectory(imageDir);
         var exe = Path.Combine(imageDir, "mihomo.exe");
         log("正在校验 Mihomo v1.19.35 和分流配置…");
-        locks.Push(await ExtractVerifiedAsync(archive, exe, token));
+        imageLock = await ExtractVerifiedAsync(archive, exe, token);
         await WriteConfigAsync(home, yaml, token);
         token.ThrowIfCancellationRequested();
         await WinProcess.ValidateAsync(exe, home, config!, token);
@@ -138,6 +155,8 @@ internal sealed class CoreHost(Action<string> log) : IDisposable
         token.ThrowIfCancellationRequested();
         log("正在启动 TUN，请确认 Windows 管理员授权。");
         child = WinProcess.Start(exe, home, config!, validate: false);
+        if (!child.HasJob)
+            log("Windows 限制了进程保护，已改用本次启动的进程句柄。请正常退出 FLY，强制结束 FLY 可能留下内核。");
         await child.WaitForListenerAsync(request.Options.Port, token);
     }
 
@@ -146,19 +165,26 @@ internal sealed class CoreHost(Action<string> log) : IDisposable
         try { child?.Dispose(); }
         finally
         {
-            DeleteConfig();
-            while (locks.TryPop(out var handle)) handle.Dispose();
-            if (imageDir != null)
+            try
             {
-                try
+                DeleteConfig();
+                imageLock?.Dispose();
+                if (imageDir != null && imageDirLock != null)
                 {
                     File.Delete(Path.Combine(imageDir, "mihomo.exe"));
+                    imageDirLock.Dispose();
+                    imageDirLock = null;
                     Directory.Delete(imageDir);
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    log("临时内核文件仍被占用。");
-                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log("临时内核文件仍被占用。");
+            }
+            finally
+            {
+                imageDirLock?.Dispose();
+                while (locks.TryPop(out var handle)) handle.Dispose();
             }
         }
     }

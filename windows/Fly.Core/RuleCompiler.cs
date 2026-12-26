@@ -29,7 +29,7 @@ public static class RuleCompiler
         return host;
     }
 
-    internal static string ProcessName(string name)
+    public static string ProcessName(string name)
     {
         if (name.Length is < 5 or > 255 || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
             name != name.Trim() || name.Any(c => char.IsControl(c) || "\\/,\"()#<>:|?*\u2028\u2029".Contains(c)) ||

@@ -1,5 +1,5 @@
 using Microsoft.UI.Dispatching;
-
+using System.Runtime.InteropServices;
 
 namespace Fly.Desktop;
 
@@ -11,48 +11,71 @@ internal static class Program
         if (Smoke) File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "smoke.txt"), line + "\n");
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int MessageBoxW(nint parent, string text, string title, uint flags);
+
+    internal static void Failure(Exception e)
+    {
+        if (Smoke) { Report(e.ToString()); return; }
+        var message = e switch {
+            InvalidDataException => "设置或规则文件损坏。请保留 private 备份，并用全新目录打开。",
+            UnauthorizedAccessException or IOException => "请将完整压缩包解压到可写目录后再启动。",
+            _ => $"界面初始化失败（{e.HResult:X8}）。请确认所有运行库和资源都已完整解压。"
+        };
+        MessageBoxW(0, message, "FLY", 16);
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
         Smoke = args.Contains("--smoke");
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Report(e.ExceptionObject.ToString()!);
-        Report("Starting WinUI");
-        WinRT.ComWrappersSupport.InitializeComWrappers();
-        Report("ComWrappers initialized");
-        Application.Start(_ =>
+        if (!Smoke && !DesktopTray.TryAcquire()) return;
+        try
         {
-            SynchronizationContext.SetSynchronizationContext(
-                new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-            Report("Creating application");
-            try { new App(); } catch (Exception e) { Report(e.ToString()); throw; }
-        });
+            Report("Starting WinUI");
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            Application.Start(_ =>
+            {
+                SynchronizationContext.SetSynchronizationContext(
+                    new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+                try { new App(); } catch (Exception e) { Failure(e); throw; }
+            });
+        }
+        finally { DesktopTray.Release(); }
     }
 }
 
 public partial class App : Application
 {
-    private Window? window;
+    private MainWindow? window;
     public App()
     {
-        UnhandledException += (_, e) => Program.Report(e.Exception.ToString());
+        UnhandledException += (_, e) => Program.Failure(e.Exception);
         Program.Report("Loading resources");
-        #if !TYPECHECK
+#if !TYPECHECK
         InitializeComponent();
 #endif
     }
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
-    {
-        Program.Report("Creating window");
-        window = new Window { Content = new Button { Content = "FLY" } };
-        window.Activate();
-        Program.Report("Activated");
-        if (Program.Smoke) Verify();
-    }
 
-    private async void Verify()
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        await Task.Delay(400);
-        Program.Report("OK");
-        window!.Close();
+        var path = Program.Smoke ? Directory.CreateTempSubdirectory("fly-ui-").FullName : AppContext.BaseDirectory;
+        try
+        {
+            Program.Report("Creating window");
+            window = new MainWindow(path);
+            window.Activate();
+            if (!Program.Smoke) return;
+            await window.VerifyAsync();
+            Directory.Delete(path, true);
+            Program.Report("OK");
+            window.FinishSmoke();
+        }
+        catch (Exception error)
+        {
+            Program.Failure(error);
+            Environment.ExitCode = 1;
+            Exit();
+        }
     }
 }

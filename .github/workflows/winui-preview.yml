@@ -28,3 +28,11 @@ jobs:
           path: windows/artifacts/FLY/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: FLY-WinUI3-screens
+          path: |
+            windows/artifacts/screens/
+            windows/artifacts/FLY/screens/
+          if-no-files-found: ignore

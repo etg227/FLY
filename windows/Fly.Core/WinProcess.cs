@@ -11,6 +11,9 @@ internal sealed class WinProcess : IDisposable
 {
     private readonly Process child;
     private readonly SafeFileHandle job;
+    private SafeProcessHandle? fallback;
+    internal bool HasJob => fallback == null;
+    private SafeProcessHandle StopHandle => fallback ?? child.SafeHandle;
     private bool disposed;
 
     private const int JobObjectExtendedLimitInformation = 9;
@@ -41,6 +44,11 @@ internal sealed class WinProcess : IDisposable
     private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref ExtendedLimits data, int size);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DuplicateHandle(nint source, SafeProcessHandle handle, nint destination,
+        out SafeProcessHandle copy, uint access, bool inherit, uint options);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeProcessHandle handle, uint ms);
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -55,13 +63,15 @@ internal sealed class WinProcess : IDisposable
 
     internal static SafeFileHandle LockDirectory(string path)
     {
-        // Keep directory names stable through validation and UAC. Allow child I/O, deny rename.
-        const uint readAttributes = 0x80, backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
-        var handle = CreateFileW(path, readAttributes, FileShare.ReadWrite, 0, FileMode.Open,
+        // Metadata-only opens do not participate in Windows sharing checks. Request
+        // traverse too, allow child I/O and withhold FILE_SHARE_DELETE through UAC.
+        const uint traverse = 0x20, readAttributes = 0x80, backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+        var handle = CreateFileW(path, traverse | readAttributes, FileShare.ReadWrite, 0, FileMode.Open,
             backupSemantics | openReparsePoint, 0);
         try
         {
-            if (handle.IsInvalid || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            if (handle.IsInvalid || (File.GetAttributes(handle) & (FileAttributes.ReparsePoint | FileAttributes.Directory))
+                    != FileAttributes.Directory)
                 throw new InvalidOperationException("无法锁定内核运行目录，请使用本地普通文件夹。");
             return handle;
         }
@@ -108,8 +118,15 @@ internal sealed class WinProcess : IDisposable
             var instance = new WinProcess(child, job);
             try
             {
-                if (!AssignProcessToJobObject(job, child.SafeHandle) && !(validate && instance.Exited))
-                    throw new InvalidOperationException("Windows 拒绝绑定内核进程保护，已停止启动。");
+                if (!AssignProcessToJobObject(job, child.SafeHandle))
+                {
+                    const int accessDenied = 5;
+                    int error = Marshal.GetLastPInvokeError();
+                    if (instance.Exited && validate) return instance;
+                    if (error != accessDenied)
+                        throw new InvalidOperationException($"无法绑定内核进程保护（系统错误 {error}）。");
+                    instance.UseHandleFallback();
+                }
                 return instance;
             }
             catch
@@ -130,18 +147,43 @@ internal sealed class WinProcess : IDisposable
         }
     }
 
+    private void UseHandleFallback()
+    {
+        // Job assignment also requires PROCESS_SET_QUOTA, which can be denied by
+        // Windows policy. Require an exact, non-inheritable stop/wait handle to
+        // the same kernel object. Never open another process using a PID or name.
+        const uint terminate = 1, synchronize = 0x100000;
+        var self = GetCurrentProcess();
+        if (!DuplicateHandle(self, child.SafeHandle, self, out var copy, terminate | synchronize, false, 0))
+            throw new InvalidOperationException("Windows 未授权控制本次内核进程，已取消启动。");
+        fallback = copy;
+        AppDomain.CurrentDomain.ProcessExit += EmergencyStop;
+        AppDomain.CurrentDomain.UnhandledException += EmergencyStop;
+    }
+
+    private void EmergencyStop(object? sender, EventArgs args)
+    {
+        try
+        {
+            if (fallback is { IsClosed: false } handle) _ = TerminateProcess(handle, 1);
+        }
+        catch (ObjectDisposedException) { /* Normal shutdown already finished. */ }
+    }
+
     internal static async Task ValidateAsync(string exe, string home, string config, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         using var validation = Start(exe, home, config, validate: true);
         try
         {
             // Config errors can include provider URLs or tokens. Do not relay subprocess output.
-            await Task.WhenAll(
-                validation.child.StandardOutput.BaseStream.CopyToAsync(Stream.Null, deadline.Token),
-                validation.child.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token),
-                validation.child.WaitForExitAsync(deadline.Token));
+            // Begin*ReadLine drains both anonymous pipes without waiting on a synchronous
+            // read if a stalled child has to be terminated at the deadline.
+            validation.child.BeginOutputReadLine();
+            validation.child.BeginErrorReadLine();
+            await validation.child.WaitForExitAsync(deadline.Token);
             if (validation.child.ExitCode != 0)
                 throw new InvalidOperationException("Mihomo 配置校验失败，请检查节点来源和分流规则。");
         }
@@ -196,7 +238,7 @@ internal sealed class WinProcess : IDisposable
         throw new InvalidOperationException("等待 Mihomo 控制端口超时，请检查端口冲突或启动权限。");
     }
 
-    private bool WaitForExit(uint milliseconds) => WaitForSingleObject(child.SafeHandle, milliseconds) switch
+    private bool WaitForExit(uint milliseconds) => WaitForSingleObject(StopHandle, milliseconds) switch
     {
         0 => true,
         0x102 => false,
@@ -211,11 +253,20 @@ internal sealed class WinProcess : IDisposable
         try
         {
             // Job termination is asynchronous. Failure of TerminateProcess alone is not a stop failure.
-            if (WaitForExit(400)) return;
-            _ = TerminateProcess(child.SafeHandle, 1);
+            if (WaitForExit(HasJob ? 400U : 0U)) return;
+            _ = TerminateProcess(StopHandle, 1);
             if (!WaitForExit(5000))
                 throw new InvalidOperationException("未能确认内核已停止，请检查任务管理器中的 mihomo.exe。");
         }
-        finally { child.Dispose(); }
+        finally
+        {
+            if (fallback != null)
+            {
+                AppDomain.CurrentDomain.ProcessExit -= EmergencyStop;
+                AppDomain.CurrentDomain.UnhandledException -= EmergencyStop;
+                fallback.Dispose();
+            }
+            child.Dispose();
+        }
     }
 }
