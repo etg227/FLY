@@ -82,8 +82,8 @@ internal sealed partial class MainWindow
             expand.Text = show ? "收起" : "展开";
             if (show)
             {
-                fields.Translation = new(0, -9, 0);
-                Motion.Spring(fields, "Translation", System.Numerics.Vector3.Zero);
+                fields.Opacity = 0;
+                Motion.Fade(fields, 1, 75);
             }
         }, true);
         var advanced = Surface(Stack(12, Across((-1, Label("高级设置", 15, Ink, true)), (0, edit)), fields));

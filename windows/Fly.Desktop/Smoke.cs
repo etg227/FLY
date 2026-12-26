@@ -23,6 +23,14 @@ internal sealed partial class MainWindow
             plane.Source is not BitmapImage { PixelWidth: > 0 })
             throw new InvalidOperationException($"Home layout or paper plane failed: {root.ActualWidth}, {action.ActualWidth}");
         await Capture("Home");
+        var stableHeight = deck.ActualHeight;
+        Message("测试提示");
+        root.UpdateLayout();
+        if (Math.Abs(stableHeight - deck.ActualHeight) > 0.1)
+            throw new InvalidOperationException("Notification moved the navigation surface");
+        notice.Visibility = Visibility.Collapsed;
+        root.UpdateLayout();
+        Program.Report("Notification left the page layout unchanged");
         Motion.Pulse(dot, true);
         Motion.Press(action, true);
         await Task.Delay(60);
@@ -43,7 +51,10 @@ internal sealed partial class MainWindow
         {
             Program.Report("Opening " + next);
             Go(next);
-            await Task.Delay(320);
+            CheckMotion();
+            await Task.Delay(35);
+            CheckMotion();
+            await Task.Delay(225);
             await WaitForAsync(() => deck.Children.Count == 1 && page?.ActualHeight >= 150, "Page " + next);
             if (screen != next || page == null || page.ActualHeight < 150 || deck.Children.Count != 1)
                 throw new InvalidOperationException("Unexpected page geometry or a detached layer");
@@ -56,14 +67,34 @@ internal sealed partial class MainWindow
         for (int i = 0; i < 3; i++)
         {
             Go(Screen.Rules);
-            await Task.Delay(55);
+            CheckMotion();
+            if (!ReferenceEquals(page, rulesView) || matches.Length != model.Rules.Length)
+                throw new InvalidOperationException("Cached rules did not restore after search");
+            await Task.Delay(36);
+            CheckMotion();
             Go(Screen.Home);
-            await Task.Delay(45);
+            CheckMotion();
+            await Task.Delay(26);
+            CheckMotion();
         }
-        await Task.Delay(450);
+        await Task.Delay(220);
+        CheckMotion();
+        Program.Report($"Horizontal navigation and interruptions passed: {Motion.Travel} DIP, {Motion.EnterMs}/{Motion.ExitMs} ms");
         if (deck.Children.Count != 1 || page != home || !home.IsHitTestVisible)
             throw new InvalidOperationException("Interrupted transition leaked a visual");
         Program.Report("Rapid navigation, resizing and restoration passed");
+    }
+
+    void CheckMotion()
+    {
+        if (deck.Children.Count is < 1 or > 2 || page == null || !page.IsHitTestVisible)
+            throw new InvalidOperationException("Unexpected layer count or inactive destination");
+        foreach (var item in deck.Children)
+        {
+            var v = item.Translation;
+            if (v.Y != 0 || v.Z != 0 || Math.Abs(v.X) > Motion.Travel + .01f || item.IsHitTestVisible != (item == page))
+                throw new InvalidOperationException("Navigation moved off the horizontal axis or kept an old input target");
+        }
     }
 
     static async Task WaitForAsync(Func<bool> ready, string stage)

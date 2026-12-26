@@ -11,6 +11,17 @@ internal sealed partial class MainWindow
     Button all = null!, off = null!;
     Rule[] matches = [];
     bool twoColumns;
+    Grid? rulesView;
+    Options? cardOptions;
+    readonly Dictionary<Rule, Border> cards = new();
+
+    Grid OpenRules()
+    {
+        rulesView ??= RulesPage();
+        if (category.SelectedIndex != 0) category.SelectedIndex = 0;
+        Filter();
+        return rulesView;
+    }
 
     Grid RulesPage()
     {
@@ -34,14 +45,32 @@ internal sealed partial class MainWindow
     {
         var query = find.Text.Trim();
         bool Includes(string value) => value.Contains(query, StringComparison.OrdinalIgnoreCase);
-        matches = model.Rules.Where(r => (category.SelectedIndex switch
+        var filtered = model.Rules.Where(r => (category.SelectedIndex switch
         {
             1 => r.IsApp, 2 => !r.IsApp, 3 => model.Settings.SelectedIds.Contains(r.Id), _ => true
         }) && (Includes(r.Name) || Includes(r.Id) || r.Domains.Any(Includes) || r.Processes.Any(Includes)))
         .ToArray();
+        // Reuse the cards on return and during searches, but never show an
+        // old toggle state, custom domain or EXE name after a settings change.
+        if (!ReferenceEquals(cardOptions, model.Settings))
+        {
+            cards.Clear();
+            cardOptions = model.Settings;
+        }
+        else if (matches.SequenceEqual(filtered) && list.Children.Count > 0)
+        {
+            Columns();
+            CountRules();
+            return;
+        }
+        matches = filtered;
         all.IsEnabled = off.IsEnabled = matches.Length != 0;
         list.Children.Clear();
-        foreach (var item in matches) list.Children.Add(RuleCard(item));
+        foreach (var item in matches)
+        {
+            if (!cards.TryGetValue(item, out var card)) cards[item] = card = RuleCard(item);
+            list.Children.Add(card);
+        }
         if (matches.Length == 0)
             list.Children.Add(Surface(Note("没有符合条件的规则。试试搜索域名或切换分类。")));
         Columns(true);

@@ -109,11 +109,19 @@ internal static class Kit
         AutomationProperties.SetName(b, hint);
         ToolTipService.SetToolTip(b, hint);
         b.Click += (_, _) => click();
-        b.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Motion.Press(b, true)), true);
-        b.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => Motion.Press(b, false)), true);
-        b.PointerCaptureLost += (_, _) => Motion.Press(b, false);
-        b.PointerExited += (_, _) => Motion.Press(b, false);
-        b.KeyUp += (_, _) => Motion.Press(b, false);
+        bool pressed = false;
+        void Press(bool value)
+        {
+            // Release, capture loss and exit can all arrive for the same click.
+            if (pressed == value) return;
+            pressed = value;
+            Motion.Press(b, value);
+        }
+        b.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => Press(true)), true);
+        b.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => Press(false)), true);
+        b.PointerCaptureLost += (_, _) => Press(false);
+        b.PointerCanceled += (_, _) => Press(false);
+        b.PointerExited += (_, _) => Press(false);
         return b;
     }
 
@@ -132,6 +140,8 @@ internal static class Kit
 
 internal static class Motion
 {
+    internal const int EnterMs = 120, ExitMs = 65;
+    internal const float Travel = 12f;
     static readonly UISettings Preferences = new();
     internal static bool Enabled => Program.Smoke || Preferences.AnimationsEnabled;
 
@@ -142,12 +152,12 @@ internal static class Motion
         a.Target = "Opacity";
         if (!active || !Enabled)
         {
-            if (Enabled) { Fade(item, 1, 120); return; }
+            if (Enabled) { Fade(item, 1, 75); return; }
             item.StopAnimation(a);
             item.Opacity = 1;
             return;
         }
-        a.Duration = TimeSpan.FromMilliseconds(1240);
+        a.Duration = TimeSpan.FromMilliseconds(920);
         a.IterationBehavior = Microsoft.UI.Composition.AnimationIterationBehavior.Forever;
         a.InsertKeyFrame(0, 1);
         a.InsertKeyFrame(.5f, .28f);
@@ -155,37 +165,49 @@ internal static class Motion
         item.StartAnimation(a);
     }
 
-    // The compositor takes the current displayed value when a new target
-    // interrupts the previous spring. No layout, snapshots or frame timers.
-    internal static void Spring(UIElement element, string target, Vector3 value, int period = 285)
+    // Use explicit durations. Omitting a key at t=0 lets an interrupted
+    // animation hand off from the position already on screen.
+    static void Animate(UIElement item, string target, Vector3 end, int ms)
     {
+        var compositor = CompositionTarget.GetCompositorForCurrentThread();
+        var curve = compositor.CreateCubicBezierEasingFunction(new(.18f, .8f), new(.32f, 1));
+        var animation = compositor.CreateVector3KeyFrameAnimation();
+        animation.Target = target;
+        animation.Duration = TimeSpan.FromMilliseconds(ms);
+        animation.InsertKeyFrame(1, end, curve);
+        item.StartAnimation(animation);
+    }
+
+    internal static void Slide(UIElement page, float x, bool entering)
+    {
+        var target = new Vector3(x, 0, 0);
         if (!Enabled)
         {
-            if (target == "Scale") element.Scale = value;
-            else element.Translation = value;
+            page.Translation = target;
+            page.Opacity = entering ? 1 : 0;
             return;
         }
-        var a = CompositionTarget.GetCompositorForCurrentThread().CreateSpringVector3Animation();
-        a.Target = target;
-        a.DampingRatio = .87f;
-        a.Period = TimeSpan.FromMilliseconds(period);
-        a.FinalValue = value;
-        element.StartAnimation(a);
+        Animate(page, "Translation", target, entering ? EnterMs : ExitMs);
+        Fade(page, entering ? 1 : 0, entering ? 85 : 50);
     }
 
     internal static void Press(FrameworkElement item, bool down)
     {
+        if (!Enabled) { item.Scale = Vector3.One; return; }
         item.CenterPoint = new((float)item.ActualWidth / 2, (float)item.ActualHeight / 2, 0);
-        Spring(item, "Scale", new Vector3(down ? .963f : 1f, down ? .963f : 1f, 1), down ? 125 : 240);
+        // Limit travel on the full-width start button to about 2 DIPs per edge.
+        float scale = down ? (item.ActualWidth > 220 ? .992f : .978f) : 1f;
+        Animate(item, "Scale", new(scale, scale, 1), down ? 45 : 80);
     }
 
     internal static void Fade(UIElement item, float opacity, int duration)
     {
         if (!Enabled) { item.Opacity = opacity; return; }
-        var a = CompositionTarget.GetCompositorForCurrentThread().CreateScalarKeyFrameAnimation();
+        var compositor = CompositionTarget.GetCompositorForCurrentThread();
+        var a = compositor.CreateScalarKeyFrameAnimation();
         a.Target = "Opacity";
         a.Duration = TimeSpan.FromMilliseconds(duration);
-        a.InsertKeyFrame(1, opacity);
+        a.InsertKeyFrame(1, opacity, compositor.CreateLinearEasingFunction());
         item.StartAnimation(a);
     }
 }

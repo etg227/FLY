@@ -8,7 +8,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <AssemblyName>FLY</AssemblyName>
     <RootNamespace>Fly.Desktop</RootNamespace>
-    <Version>0.12.0-preview.1</Version>
+    <Version>0.12.0-preview.2</Version>
     <UseWinUI>true</UseWinUI>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <EnableDefaultApplicationDefinition Condition="'$(OS)' != 'Windows_NT'">false</EnableDefaultApplicationDefinition>

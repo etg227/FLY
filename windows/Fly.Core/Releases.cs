@@ -6,7 +6,7 @@ namespace Fly.Core;
 /// <summary>Check stable versions on demand. Never follow release data to an asset or execute code.</summary>
 public static class Releases
 {
-    internal const string Version = "0.12.0-preview.1";
+    internal const string Version = "0.12.0-preview.2";
     private const string Latest = "https://api.github.com/repos/etg227/FLY/releases/latest";
     private static readonly HttpClient Client = new(new SocketsHttpHandler
     {

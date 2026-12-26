@@ -105,7 +105,6 @@ internal sealed partial class MainWindow
         }
         updateUsagePage = Update;
         result.Unloaded += (_, _) => { if (updateUsagePage == Update) updateUsagePage = null; };
-        Update();
         return result;
     }
 

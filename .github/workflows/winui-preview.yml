@@ -24,7 +24,7 @@ jobs:
         run: ./windows/build.ps1
       - uses: actions/upload-artifact@v6
         with:
-          name: FLY-WinUI3-v0.12.0-preview.1-x64
+          name: FLY-WinUI3-v0.12.0-preview.2-x64
           path: windows/artifacts/FLY/
           if-no-files-found: error
           retention-days: 14

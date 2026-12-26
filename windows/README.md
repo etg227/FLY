@@ -1,4 +1,4 @@
-# FLY Windows · v0.12.0-preview.1
+# FLY Windows · v0.12.0-preview.2
 
 这是独立的 C# / WinUI 3 预览版。适用于 Windows 10 2004 或更新版本的 x64 设备。压缩包包含 .NET、Windows App SDK 和校验过的 Mihomo 内核，无需安装 Python。
 

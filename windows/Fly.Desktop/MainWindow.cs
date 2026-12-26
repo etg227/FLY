@@ -1,7 +1,6 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Automation;
 using Windows.Graphics;
-using System.Numerics;
 using System.Runtime.InteropServices;
 using Windows.System;
 using FlyWindow = Microsoft.UI.Xaml.Window;
@@ -14,6 +13,8 @@ internal sealed partial class MainWindow : FlyWindow
     readonly Grid root = new() { Background = Paint(0xF5F8FC) };
     readonly Grid deck = new();
     readonly Button back;
+    readonly Image mark = Picture("mark", 32);
+    readonly FontIcon arrowBack = Glyph("\uE72B", 20);
     readonly TextBox find = new()
     {
         PlaceholderText = "搜索应用或网站", CornerRadius = new(20), MaxLength = 80,
@@ -73,7 +74,7 @@ internal sealed partial class MainWindow : FlyWindow
         {
             if (e.Key == VirtualKey.Enter) { Go(Screen.Rules); e.Handled = true; }
         };
-        back = Tap(Picture("mark", 32), "FLY · 主页", () => Go(Screen.Home));
+        back = Tap(mark, "FLY · 主页", () => Go(Screen.Home));
         back.Padding = new(4);
         layout = Icon("\uE8A7", "切换宽屏和紧凑布局", () => Resize(!wide));
         var buttons = Row(1, Icon("\uE72C", "检查更新", CheckRelease), layout);
@@ -93,7 +94,13 @@ internal sealed partial class MainWindow : FlyWindow
         };
         home = HomePage();
         notice.Child = noticeText;
-        root.Children.Add(Down((54, top), (0, notice), (-1, deck)));
+        // A notice must never change the origin or measured height of a moving page.
+        notice.HorizontalAlignment = H.Center;
+        notice.VerticalAlignment = V.Top;
+        notice.MaxWidth = 520;
+        notice.Tapped += (_, _) => notice.Visibility = Visibility.Collapsed;
+        var stage = new Grid { Children = { deck, notice } };
+        root.Children.Add(Down((54, top), (-1, stage)));
         SetTitleBar(drag);
 
         root.KeyDown += (_, e) =>
@@ -161,39 +168,41 @@ internal sealed partial class MainWindow : FlyWindow
             skipFind = false;
         }
         screen = next;
-        back.Content = next == Screen.Home ? Picture("mark", 32) : Glyph("\uE72B", 20);
+        back.Content = next == Screen.Home ? mark : arrowBack;
+        float direction = next == Screen.Home ? -1 : 1;
         var old = page;
         page = next switch {
-            Screen.Rules => RulesPage(),
+            Screen.Rules => OpenRules(),
             Screen.Settings => SettingsPage(),
             Screen.Usage => UsagePage(),
             Screen.Logs => LogPage(),
             _ => home
         };
         transitions.Remove(page);
-        bool alreadyVisible = deck.Children.Contains(page);
-        if (alreadyVisible) Canvas.SetZIndex(page, ++revision);
-        else if (old != null)
+        // Keep at most the entering and departing pages, even on rapid reversal.
+        for (int i = deck.Children.Count - 1; i >= 0; i--)
         {
-            page.Opacity = 0;
-            page.Translation = new Vector3(next == Screen.Home ? -18 : 26, 6, 0);
+            var child = (FrameworkElement)deck.Children[i];
+            if (child == page || child == old) continue;
+            transitions.Remove(child);
+            deck.Children.RemoveAt(i);
         }
-        if (!alreadyVisible)
+        Canvas.SetZIndex(page, ++revision);
+        if (!deck.Children.Contains(page))
         {
-            Canvas.SetZIndex(page, ++revision);
+            bool animate = old != null && Motion.Enabled;
+            page.Opacity = animate ? 0 : 1;
+            page.Translation = new(animate ? direction * Motion.Travel : 0, 0, 0);
             deck.Children.Add(page);
         }
         page.IsHitTestVisible = true;
         if (old != null)
         {
             old.IsHitTestVisible = false;
-            Motion.Fade(old, 0, 118);
-            Motion.Spring(old, "Translation", new(next == Screen.Home ? 25 : -15, 0, 0));
+            Motion.Slide(old, -direction * Motion.Travel / 2, false);
+            Motion.Slide(page, 0, true);
             RemoveAfterFade(old);
-            Motion.Spring(page, "Translation", Vector3.Zero, 330);
-            Motion.Fade(page, 1, 184);
         }
-        if (screen == Screen.Rules) Filter();
         Render();
     }
 
@@ -201,7 +210,7 @@ internal sealed partial class MainWindow : FlyWindow
     {
         int token = ++revision;
         transitions[item] = token;
-        if (Motion.Enabled) await Task.Delay(155);
+        if (Motion.Enabled) await Task.Delay(Motion.ExitMs + 16);
         if (closed || item == page || transitions.GetValueOrDefault(item) != token) return;
         transitions.Remove(item);
         deck.Children.Remove(item);

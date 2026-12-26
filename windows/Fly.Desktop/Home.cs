@@ -1,5 +1,4 @@
 using Microsoft.UI.Xaml.Automation;
-using System.Numerics;
 
 namespace Fly.Desktop;
 
@@ -144,7 +143,6 @@ internal sealed partial class MainWindow
         if (state != previous)
         {
             action.Background = model.Active ? Gradient(0xC7F5EB, 0xF4FAFF) : Gradient(0xC9E6FF, 0xF3F9FF);
-            if (previous != null) Motion.Spring(plane, "Translation", running ? new(8, -12, 0) : waiting ? new(-5, 6, 0) : Vector3.Zero, 480);
             previous = state;
         }
         if (model.Error != null && reported != model.Error) Message(model.Error, true);
