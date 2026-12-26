@@ -11,7 +11,7 @@ namespace Fly.Desktop;
 internal sealed partial class MainWindow : FlyWindow
 {
     enum Screen { Home, Rules, Settings, Usage, Logs }
-    readonly Grid root = new() { RequestedTheme = ElementTheme.Light, Background = Paint(0xF5F8FC) };
+    readonly Grid root = new() { Background = Paint(0xF5F8FC) };
     readonly Grid deck = new();
     readonly Button back;
     readonly TextBox find = new()
@@ -20,7 +20,9 @@ internal sealed partial class MainWindow : FlyWindow
         Padding = new(35, 7, 8, 7), Background = Paint(0xFFFFFF, 218),
         BorderThickness = new(1), BorderBrush = Paint(Edge), Height = 38
     };
-    readonly InfoBar notice = new() { Severity = InfoBarSeverity.Informational, Margin = new(18, 4, 18, 0) };
+    readonly TextBlock noticeText = Note("");
+    readonly Border notice = new() { Visibility = Visibility.Collapsed, Margin = new(18, 4, 18, 0),
+        Padding = new(14, 10, 14, 10), CornerRadius = new(14) };
     readonly string dataRoot;
     readonly Dashboard model;
     readonly DesktopTray? tray;
@@ -105,9 +107,10 @@ internal sealed partial class MainWindow : FlyWindow
         Program.Report("Home controls");
         home = HomePage();
         Program.Report("Attach root");
+        notice.Child = noticeText;
         root.Children.Add(Down((54, top), (0, notice), (-1, deck)));
         if (chrome) SetTitleBar(drag);
-        if (Program.Variant == "body") top.Visibility = Visibility.Collapsed;
+
         root.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape && screen != Screen.Home) { Go(Screen.Home); e.Handled = true; }
@@ -119,10 +122,23 @@ internal sealed partial class MainWindow : FlyWindow
         Program.Report("First render");
         Go(Screen.Home);
         Render();
-        if (Program.Variant == "header") deck.Visibility = Visibility.Collapsed;
-        if (Program.Variant == "empty") Content = new Button { Content = "FLY" };
-        if (Program.Variant == "no-image") plane.Visibility = Visibility.Collapsed;
-        if (Program.Variant == "no-buttons") controls.Visibility = Visibility.Collapsed;
+        if (Program.Variant != "")
+        {
+            var inner = (Grid)root.Children[0];
+            inner.Children.Clear();
+            Content = Program.Variant switch {
+                "plain" => new Grid { Children = { Label("FLY") } },
+                "body" => deck, "header" => top, "input" => new TextBox { PlaceholderText = "搜索" },
+                "tap" => Tap(Label("FLY"), "Open", () => { }),
+                "text" => Label("下午好，欢迎回来", 26, Ink, true),
+                "image" => Picture("flight-378", 300),
+                "symbol" => Glyph("\uE72C"), "progress" => new ProgressRing(),
+                "raw" => new Button {Content="FLY"},
+                "toggle" => new ToggleSwitch(),
+                "pane" => Surface(Tap(Picture("mark",32), "打开", () => {})),
+                _ => root
+            };
+        }
         Program.Report("Window size");
         Resize(false);
         Program.Report("Ready for activation");
@@ -229,12 +245,13 @@ internal sealed partial class MainWindow : FlyWindow
     async void Message(string text, bool error = false)
     {
         int id = ++messageId;
-        notice.Message = text;
-        notice.Severity = error ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
-        notice.IsOpen = true;
+        noticeText.Text = text;
+        noticeText.Foreground = Paint(error ? 0x943D33u : Blue);
+        notice.Background = Paint(error ? 0xFCEAE6u : 0xE0F0FFu);
+        notice.Visibility = Visibility.Visible;
         if (error) model.Log(text);
         await Task.Delay(error ? 7800 : 3600);
-        if (!closed && id == messageId) notice.IsOpen = false;
+        if (!closed && id == messageId) notice.Visibility = Visibility.Collapsed;
     }
 
     void ReportError(Exception error) => Message(error switch {

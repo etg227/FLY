@@ -79,7 +79,7 @@ public partial class App : Application
             if (!Program.Smoke) return;
             if (Program.Variant != "")
             {
-                await Task.Delay(1100);
+                await Task.Delay(460);
                 Program.Report("Isolated render " + Program.Variant);
                 window.FinishSmoke();
                 return;

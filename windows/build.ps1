@@ -26,11 +26,11 @@ try {
     if (Test-Path "$dest/smoke.txt") { Get-Content "$dest/smoke.txt" }
     if ($app.ExitCode -ne 0 -or !(Test-Path "$dest/smoke.txt") -or (Get-Content "$dest/smoke.txt" -Tail 1) -ne 'OK') {
         if ($env:GITHUB_ACTIONS -and $app.ExitCode -eq -1073741189) {
-            foreach ($mode in 'plain','body','header','empty','no-image','no-buttons') {
+            foreach ($mode in 'plain','body','header','input','tap','text','image','symbol','progress','toggle','pane','raw') {
                 Write-Host "Diagnostic render $mode"
                 Clear-Content "$dest/smoke.txt"
                 $test = Start-Process (Join-Path $dest 'FLY.exe') -ArgumentList @('--smoke', $mode) -WorkingDirectory $dest -PassThru
-                if (!$test.WaitForExit(8000)) { $test.Kill() }
+                if (!$test.WaitForExit(3800)) { $test.Kill() }
                 Get-Content "$dest/smoke.txt" -Tail 10
                 Write-Host "$mode = $($test.ExitCode)"
             }
