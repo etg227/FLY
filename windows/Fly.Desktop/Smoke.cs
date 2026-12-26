@@ -37,10 +37,12 @@ internal sealed partial class MainWindow
         await Capture("Rules");
         foreach (var next in new[]{Screen.Home, Screen.Settings, Screen.Home, Screen.Usage, Screen.Logs, Screen.Home})
         {
+            Program.Report("Opening " + next);
             Go(next);
             await Task.Delay(260);
             if (screen != next || page == null || page.ActualHeight < 150 || deck.Children.Count != 1)
                 throw new InvalidOperationException("Unexpected page geometry or a detached layer");
+            if (next == Screen.Settings || next == Screen.Usage) await Capture(next.ToString());
             Program.Report("Opened " + next);
         }
         Resize(true);

@@ -12,9 +12,9 @@ internal sealed partial class MainWindow
     Grid SettingsPage()
     {
         var options = model.Settings;
-        var source = new RadioButton { Content = "订阅链接", IsChecked = options.SubscriptionMode };
-        var local = new RadioButton { Content = "本地 YAML", IsChecked = !options.SubscriptionMode };
-        var modes = Row(22, source, local);
+        var modes = new ComboBox { Items = { "订阅链接", "本地 YAML" }, SelectedIndex = options.SubscriptionMode ? 0 : 1,
+            HorizontalAlignment = H.Stretch, CornerRadius = new(12) };
+        AutomationProperties.SetName(modes, "节点来源");
         var nodes = Path.Combine(dataRoot, "private", "nodes.yaml");
         var status = Label("本地副本 · nodes.yaml", 14, Ink, true);
         string? candidate = null;
@@ -58,8 +58,7 @@ internal sealed partial class MainWindow
             offline.Visibility = Visible(!useLinks);
             if (!useLinks) UpdatePrivacy(false);
         }
-        source.Checked += (_, _) => UpdateSource(true);
-        local.Checked += (_, _) => UpdateSource(false);
+        modes.SelectionChanged += (_, _) => UpdateSource(modes.SelectedIndex == 0);
         UpdateSource(options.SubscriptionMode);
         var provider = Surface(Stack(10, Label("节点来源", 16, Ink, true), modes, online, offline));
 
@@ -72,13 +71,22 @@ internal sealed partial class MainWindow
         var probe = Input("测速网址", options.ProbeUrl);
         var keywords = Input("日本节点关键词", string.Join(", ", options.Keywords));
         keywords.TextWrapping = TextWrapping.Wrap;
-        var advanced = new Expander
+        var fields = Stack(12, Across((-1, port), (12, new Grid()), (-1, timeout)),
+            probe, keywords, Note("关键词用逗号分隔。控制端口仅在本机监听。"));
+        fields.Visibility = Visibility.Collapsed;
+        var expand = Label("展开", 14, Blue, true);
+        var edit = Tap(expand, "展开或收起高级设置", () =>
         {
-            Header = Label("高级设置", 15, Ink, true),
-            HorizontalAlignment = H.Stretch, HorizontalContentAlignment = H.Stretch,
-            Content = Stack(12, Across((-1, port), (12, new Grid()), (-1, timeout)),
-                probe, keywords, Note("关键词用逗号分隔。控制端口仅在本机监听。"))
-        };
+            bool show = fields.Visibility != Visibility.Visible;
+            fields.Visibility = Visible(show);
+            expand.Text = show ? "收起" : "展开";
+            if (show)
+            {
+                fields.Translation = new(0, -9, 0);
+                Motion.Spring(fields, "Translation", System.Numerics.Vector3.Zero);
+            }
+        }, true);
+        var advanced = Surface(Stack(12, Across((-1, Label("高级设置", 15, Ink, true)), (0, edit)), fields));
         var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
             .InformationalVersion.Split('+')[0];
         var about = Surface(Across((-1, Stack(4, Label("FLY · Windows", 15, Ink, true),
@@ -121,7 +129,7 @@ internal sealed partial class MainWindow
             save.IsEnabled = scroll.IsEnabled = false;
             try
             {
-                bool useLinks = source.IsChecked == true;
+                bool useLinks = modes.SelectedIndex == 0;
                 var subscriptions = ReadUrls();
                 if (useLinks && subscriptions.Length == 0)
                 {
