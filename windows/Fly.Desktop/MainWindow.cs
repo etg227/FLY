@@ -49,12 +49,21 @@ internal sealed partial class MainWindow : FlyWindow
         model = new Dashboard(path, Path.Combine(AppContext.BaseDirectory, "rules"),
             action => queue.TryEnqueue(() => { if (!closed) action(); }));
         Program.Report("Chrome");
+        if (Program.Smoke)
+        {
+            root.Loaded += (_, _) => Program.Report("Root loaded");
+            root.SizeChanged += (_, e) => Program.Report("Root size " + e.NewSize);
+        }
         Content = root;
+        bool chrome = Program.Variant is not ("plain" or "body");
+        if (chrome)
+        {
         ExtendsContentIntoTitleBar = true;
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = ColorOf(0, 0);
         bar.ButtonForegroundColor = ColorOf(Ink);
         bar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        }
         Program.Report("Search");
         var drag = new Grid { Background = Paint(0, 0), MinWidth = 16, Height = 52 };
         var box = new Grid { MaxWidth = 330, VerticalAlignment = V.Center };
@@ -97,7 +106,8 @@ internal sealed partial class MainWindow : FlyWindow
         home = HomePage();
         Program.Report("Attach root");
         root.Children.Add(Down((54, top), (0, notice), (-1, deck)));
-        SetTitleBar(drag);
+        if (chrome) SetTitleBar(drag);
+        if (Program.Variant == "body") top.Visibility = Visibility.Collapsed;
         root.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Escape && screen != Screen.Home) { Go(Screen.Home); e.Handled = true; }
@@ -109,6 +119,10 @@ internal sealed partial class MainWindow : FlyWindow
         Program.Report("First render");
         Go(Screen.Home);
         Render();
+        if (Program.Variant == "header") deck.Visibility = Visibility.Collapsed;
+        if (Program.Variant == "empty") Content = new Button { Content = "FLY" };
+        if (Program.Variant == "no-image") plane.Visibility = Visibility.Collapsed;
+        if (Program.Variant == "no-buttons") controls.Visibility = Visibility.Collapsed;
         Program.Report("Window size");
         Resize(false);
         Program.Report("Ready for activation");
