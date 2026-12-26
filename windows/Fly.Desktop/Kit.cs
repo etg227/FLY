@@ -137,7 +137,7 @@ internal static class Motion
 
     internal static void Pulse(UIElement item, bool active)
     {
-        var compositor = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(item).Compositor;
+        var compositor = CompositionTarget.GetCompositorForCurrentThread();
         var a = compositor.CreateScalarKeyFrameAnimation();
         a.Target = "Opacity";
         if (!active || !Enabled)
@@ -165,7 +165,7 @@ internal static class Motion
             else element.Translation = value;
             return;
         }
-        var a = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(element).Compositor.CreateSpringVector3Animation();
+        var a = CompositionTarget.GetCompositorForCurrentThread().CreateSpringVector3Animation();
         a.Target = target;
         a.DampingRatio = .87f;
         a.Period = TimeSpan.FromMilliseconds(period);
@@ -182,7 +182,7 @@ internal static class Motion
     internal static void Fade(UIElement item, float opacity, int duration)
     {
         if (!Enabled) { item.Opacity = opacity; return; }
-        var a = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(item).Compositor.CreateScalarKeyFrameAnimation();
+        var a = CompositionTarget.GetCompositorForCurrentThread().CreateScalarKeyFrameAnimation();
         a.Target = "Opacity";
         a.Duration = TimeSpan.FromMilliseconds(duration);
         a.InsertKeyFrame(1, opacity);
