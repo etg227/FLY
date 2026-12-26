@@ -10,6 +10,9 @@
     <RootNamespace>Fly.Desktop</RootNamespace>
     <Version>0.12.0-preview.1</Version>
     <UseWinUI>true</UseWinUI>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <EnableDefaultApplicationDefinition Condition="'$(OS)' != 'Windows_NT'">false</EnableDefaultApplicationDefinition>
+    <EnableDefaultPageItems Condition="'$(OS)' != 'Windows_NT'">false</EnableDefaultPageItems>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>

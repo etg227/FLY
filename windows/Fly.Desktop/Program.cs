@@ -1,6 +1,5 @@
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Markup;
-using Microsoft.UI.Xaml.XamlTypeInfo;
+
 
 namespace Fly.Desktop;
 
@@ -30,18 +29,16 @@ internal static class Program
     }
 }
 
-internal sealed partial class App : Application, IXamlMetadataProvider
+public partial class App : Application
 {
-    readonly XamlControlsXamlMetaDataProvider metadata = new();
-    public IXamlType GetXamlType(Type type) => metadata.GetXamlType(type);
-    public IXamlType GetXamlType(string name) => metadata.GetXamlType(name);
-    public XmlnsDefinition[] GetXmlnsDefinitions() => metadata.GetXmlnsDefinitions();
     private Window? window;
     public App()
     {
         UnhandledException += (_, e) => Program.Report(e.Exception.ToString());
         Program.Report("Loading resources");
-        Resources.MergedDictionaries.Add(new XamlControlsResources());
+        #if !TYPECHECK
+        InitializeComponent();
+#endif
     }
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
