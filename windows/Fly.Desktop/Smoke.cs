@@ -14,7 +14,10 @@ internal sealed partial class MainWindow
     internal async Task VerifyAsync()
     {
         if (!Program.Smoke) throw new InvalidOperationException();
-        await Task.Delay(850);
+        // Decode is asynchronous on a cold, self-contained Windows installation.
+        await WaitForAsync(() => root.ActualWidth >= 340 && action.ActualWidth >= 300 &&
+            plane.Source is BitmapImage { PixelWidth: > 0 }, "Window or raster decode");
+        await Task.Delay(250);
         Program.Report("Checking home geometry");
         if (root.ActualWidth < 340 || action.ActualWidth < 300 ||
             plane.Source is not BitmapImage { PixelWidth: > 0 })
@@ -26,7 +29,8 @@ internal sealed partial class MainWindow
         Motion.Press(action, false);
         Motion.Pulse(dot, false);
         find.Text = "Spotify";
-        await Task.Delay(320);
+        await WaitForAsync(() => screen == Screen.Rules && matches.Length == 1, "Search");
+        await Task.Delay(300);
         if (screen != Screen.Rules || matches.Length != 1 || matches[0].Id != "spotify")
             throw new InvalidOperationException("Search did not show Spotify");
         SelectVisible(false);
@@ -39,7 +43,8 @@ internal sealed partial class MainWindow
         {
             Program.Report("Opening " + next);
             Go(next);
-            await Task.Delay(260);
+            await Task.Delay(320);
+            await WaitForAsync(() => deck.Children.Count == 1 && page?.ActualHeight >= 150, "Page " + next);
             if (screen != next || page == null || page.ActualHeight < 150 || deck.Children.Count != 1)
                 throw new InvalidOperationException("Unexpected page geometry or a detached layer");
             if (next == Screen.Settings || next == Screen.Usage) await Capture(next.ToString());
@@ -59,6 +64,16 @@ internal sealed partial class MainWindow
         if (deck.Children.Count != 1 || page != home || !home.IsHitTestVisible)
             throw new InvalidOperationException("Interrupted transition leaked a visual");
         Program.Report("Rapid navigation, resizing and restoration passed");
+    }
+
+    static async Task WaitForAsync(Func<bool> ready, string stage)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if (ready()) return;
+            await Task.Delay(80);
+        }
+        throw new TimeoutException(stage);
     }
 
     async Task Capture(string name)
