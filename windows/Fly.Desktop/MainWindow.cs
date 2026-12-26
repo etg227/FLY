@@ -42,31 +42,18 @@ internal sealed partial class MainWindow : FlyWindow
     internal MainWindow(string path)
     {
         dataRoot = path;
-        Program.Report("HWND");
         handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         Title = "FLY · WinUI 3";
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "FLY.ico"));
         var queue = DispatcherQueue;
-        Program.Report("Profile");
         model = new Dashboard(path, Path.Combine(AppContext.BaseDirectory, "rules"),
             action => queue.TryEnqueue(() => { if (!closed) action(); }));
-        Program.Report("Chrome");
-        if (Program.Smoke)
-        {
-            root.Loaded += (_, _) => Program.Report("Root loaded");
-            root.SizeChanged += (_, e) => Program.Report("Root size " + e.NewSize);
-        }
         Content = root;
-        bool chrome = Program.Variant is not ("plain" or "body");
-        if (chrome)
-        {
         ExtendsContentIntoTitleBar = true;
         var bar = AppWindow.TitleBar;
         bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = ColorOf(0, 0);
         bar.ButtonForegroundColor = ColorOf(Ink);
         bar.PreferredHeightOption = TitleBarHeightOption.Tall;
-        }
-        Program.Report("Search");
         var drag = new Grid { Background = Paint(0, 0), MinWidth = 16, Height = 52 };
         var box = new Grid { MaxWidth = 330, VerticalAlignment = V.Center };
         AutomationProperties.SetName(find, "搜索应用或网站");
@@ -104,12 +91,10 @@ internal sealed partial class MainWindow : FlyWindow
             UpdateHomeLayout();
             if (screen == Screen.Rules) Columns();
         };
-        Program.Report("Home controls");
         home = HomePage();
-        Program.Report("Attach root");
         notice.Child = noticeText;
         root.Children.Add(Down((54, top), (0, notice), (-1, deck)));
-        if (chrome) SetTitleBar(drag);
+        SetTitleBar(drag);
 
         root.KeyDown += (_, e) =>
         {
@@ -119,29 +104,9 @@ internal sealed partial class MainWindow : FlyWindow
         model.Changed += Render;
         model.Sampled += Rates;
         model.Logged += RefreshLog;
-        Program.Report("First render");
         Go(Screen.Home);
         Render();
-        if (Program.Variant != "")
-        {
-            var inner = (Grid)root.Children[0];
-            inner.Children.Clear();
-            Content = Program.Variant switch {
-                "plain" => new Grid { Children = { Label("FLY") } },
-                "body" => deck, "header" => top, "input" => new TextBox { PlaceholderText = "搜索" },
-                "tap" => Tap(Label("FLY"), "Open", () => { }),
-                "text" => Label("下午好，欢迎回来", 26, Ink, true),
-                "image" => Picture("flight-378", 300),
-                "symbol" => Glyph("\uE72C"), "progress" => new ProgressRing(),
-                "raw" => new Button {Content="FLY"},
-                "toggle" => new ToggleSwitch(),
-                "pane" => Surface(Tap(Picture("mark",32), "打开", () => {})),
-                _ => root
-            };
-        }
-        Program.Report("Window size");
         Resize(false);
-        Program.Report("Ready for activation");
         if (!Program.Smoke) tray = new DesktopTray(handle, Show, Quit);
         AppWindow.Closing += (_, e) =>
         {

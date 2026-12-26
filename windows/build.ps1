@@ -25,16 +25,6 @@ try {
     if (!$app.WaitForExit(45000)) { $app.Kill(); throw 'UI smoke timed out' }
     if (Test-Path "$dest/smoke.txt") { Get-Content "$dest/smoke.txt" }
     if ($app.ExitCode -ne 0 -or !(Test-Path "$dest/smoke.txt") -or (Get-Content "$dest/smoke.txt" -Tail 1) -ne 'OK') {
-        if ($env:GITHUB_ACTIONS -and $app.ExitCode -eq -1073741189) {
-            foreach ($mode in 'plain','body','header','input','tap','text','image','symbol','progress','toggle','pane','raw') {
-                Write-Host "Diagnostic render $mode"
-                Clear-Content "$dest/smoke.txt"
-                $test = Start-Process (Join-Path $dest 'FLY.exe') -ArgumentList @('--smoke', $mode) -WorkingDirectory $dest -PassThru
-                if (!$test.WaitForExit(3800)) { $test.Kill() }
-                Get-Content "$dest/smoke.txt" -Tail 10
-                Write-Host "$mode = $($test.ExitCode)"
-            }
-        }
         throw "UI smoke failed ($($app.ExitCode))"
     }
     Remove-Item "$dest/smoke.txt"

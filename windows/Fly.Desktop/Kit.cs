@@ -133,7 +133,27 @@ internal static class Kit
 internal static class Motion
 {
     static readonly UISettings Preferences = new();
-    internal static bool Enabled => Preferences.AnimationsEnabled;
+    internal static bool Enabled => Program.Smoke || Preferences.AnimationsEnabled;
+
+    internal static void Pulse(UIElement item, bool active)
+    {
+        var compositor = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(item).Compositor;
+        var a = compositor.CreateScalarKeyFrameAnimation();
+        a.Target = "Opacity";
+        if (!active || !Enabled)
+        {
+            if (Enabled) { Fade(item, 1, 120); return; }
+            item.StopAnimation(a);
+            item.Opacity = 1;
+            return;
+        }
+        a.Duration = TimeSpan.FromMilliseconds(1240);
+        a.IterationBehavior = Microsoft.UI.Composition.AnimationIterationBehavior.Forever;
+        a.InsertKeyFrame(0, 1);
+        a.InsertKeyFrame(.5f, .28f);
+        a.InsertKeyFrame(1, 1);
+        item.StartAnimation(a);
+    }
 
     // The compositor takes the current displayed value when a new target
     // interrupts the previous spring. No layout, snapshots or frame timers.

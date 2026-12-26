@@ -20,9 +20,11 @@ internal sealed partial class MainWindow
             plane.Source is not BitmapImage { PixelWidth: > 0 })
             throw new InvalidOperationException($"Home layout or paper plane failed: {root.ActualWidth}, {action.ActualWidth}");
         await Capture("Home");
+        Motion.Pulse(dot, true);
         Motion.Press(action, true);
         await Task.Delay(60);
         Motion.Press(action, false);
+        Motion.Pulse(dot, false);
         find.Text = "Spotify";
         await Task.Delay(320);
         if (screen != Screen.Rules || matches.Length != 1 || matches[0].Id != "spotify")

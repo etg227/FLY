@@ -11,7 +11,6 @@ internal sealed partial class MainWindow
     readonly Image plane = Picture("flight-378", 368);
     readonly Image boost = Picture("boost", 64);
     readonly TextBlock speed = Label("", 13, Muted);
-    readonly ProgressRing spinner = new() { Width = 17, Height = 17 };
     readonly Border dot = new() { CornerRadius = new(5), Height = 9, Width = 9 };
     readonly Button apply = new() { Content = "重新应用", CornerRadius = new(16) };
     Button action = null!, link = null!;
@@ -38,7 +37,7 @@ internal sealed partial class MainWindow
         plane.HorizontalAlignment = H.Stretch;
         plane.VerticalAlignment = V.Stretch;
         plane.IsHitTestVisible = false;
-        var title = Across((26, new Grid { Children = { dot, spinner } }), (-1, status));
+        var title = Across((26, dot), (-1, status));
         title.HorizontalAlignment = H.Center;
         link = Tap(detail, "节点与订阅", () =>
         {
@@ -125,10 +124,8 @@ internal sealed partial class MainWindow
             SessionState.Running => "已连接",
             _ => "未连接"
         };
-        spinner.IsActive = waiting;
-        spinner.Visibility = Visible(waiting);
-        dot.Visibility = Visible(!waiting);
-        dot.Background = Paint(running ? 0x19AA78u : 0x95A6BCu);
+        dot.Background = Paint(waiting ? Blue : running ? 0x19AA78u : 0x95A6BCu);
+        if (previous != state && (previous != null || waiting)) Motion.Pulse(dot, waiting);
         detail.Text = running && model.Node != null
             ? model.Switching ? "正在切换…" : $"{model.Node.Name}  ·  {model.Node.DelayMs} ms   换节点 ›"
             : model.Active ? "仅加速已选规则" : model.Settings.SubscriptionMode

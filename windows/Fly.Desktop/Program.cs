@@ -5,7 +5,6 @@ namespace Fly.Desktop;
 
 internal static class Program
 {
-    internal static string Variant = "";
     internal static bool Smoke { get; private set; }
     internal static void Report(string line)
     {
@@ -30,12 +29,6 @@ internal static class Program
     static void Main(string[] args)
     {
         Smoke = args.Contains("--smoke");
-        if (Smoke)
-        {
-            Variant = args.Length > 1 ? args[1] : "";
-            AppDomain.CurrentDomain.UnhandledException += (_, e) => Report("Unhandled: " + e.ExceptionObject);
-            AppDomain.CurrentDomain.FirstChanceException += (_, e) => Report("First chance: " + e.Exception);
-        }
         if (!Smoke && !DesktopTray.TryAcquire()) return;
         try
         {
@@ -57,10 +50,7 @@ public partial class App : Application
     private MainWindow? window;
     public App()
     {
-        UnhandledException += (_, e) => {
-            Program.Report("XAML error: " + e.Message);
-            if (e.Exception is { } ex) Program.Failure(ex);
-        };
+        UnhandledException += (_, e) => Program.Failure(e.Exception);
         Program.Report("Loading resources");
 #if !TYPECHECK
         InitializeComponent();
@@ -77,13 +67,6 @@ public partial class App : Application
             window.Activate();
             Program.Report("Activated");
             if (!Program.Smoke) return;
-            if (Program.Variant != "")
-            {
-                await Task.Delay(460);
-                Program.Report("Isolated render " + Program.Variant);
-                window.FinishSmoke();
-                return;
-            }
             await window.VerifyAsync();
             Directory.Delete(path, true);
             Program.Report("OK");
