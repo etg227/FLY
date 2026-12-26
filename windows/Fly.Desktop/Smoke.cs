@@ -83,6 +83,41 @@ internal sealed partial class MainWindow
         if (deck.Children.Count != 1 || page != home || !home.IsHitTestVisible)
             throw new InvalidOperationException("Interrupted transition leaked a visual");
         Program.Report("Rapid navigation, resizing and restoration passed");
+        await StressNavigationAsync();
+    }
+
+    async Task StressNavigationAsync()
+    {
+        if (model.Active || !model.Selected.Any(rule => rule.Id == "google"))
+            throw new InvalidOperationException("Unexpected startup session or missing default Google rule");
+
+        var original = model.Selected.Select(r => r.Id).ToArray();
+        Screen[] sequence = [Screen.Rules, Screen.Home, Screen.Settings, Screen.Usage, Screen.Logs, Screen.Home];
+        for (var round = 0; round < 20; round++)
+        {
+            foreach (var next in sequence)
+            {
+                Go(next);
+                CheckMotion();
+                if (next == Screen.Rules)
+                {
+                    find.Text = "Google";
+                    await WaitForAsync(() => matches.Any(r => r.Id == "google") && matches.Length < model.Rules.Length,
+                        "Search Google");
+                    find.Text = "Spotify";
+                    await WaitForAsync(() => matches.Length == 1 && matches[0].Id == "spotify", "Restore Spotify");
+                }
+                await Task.Delay(16 + round % 4);
+                CheckMotion();
+                if (model.Active || screen != next)
+                    throw new InvalidOperationException("Navigation changed session or lost destination");
+            }
+        }
+        await WaitForAsync(() => deck.Children.Count == 1 && page == home, "Stress teardown");
+        CheckMotion();
+        if (find.Text.Length != 0 || !original.SequenceEqual(model.Selected.Select(r => r.Id)))
+            throw new InvalidOperationException("Navigation changed the search or selected rules");
+        Program.Report("120 page changes and 40 search updates passed, no session started");
     }
 
     void CheckMotion()
